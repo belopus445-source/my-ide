@@ -23,6 +23,20 @@ verification checklist. This is a launcher around the official release, not a
 third-party portable fork. The official Windows runtime has not been executed
 in this Linux sandbox, so strict containment is not claimed as verified yet.
 
+## Offline archive through GitHub Actions
+
+`.github/workflows/arduino-ide-offline.yml` builds a self-contained Windows x64
+ZIP on a GitHub runner. It downloads the official release ZIP from the `с`
+release in this repository, verifies its size and SHA-256, builds the launcher,
+runs the packager tests, and uploads both an Actions artifact and a release
+asset named `ArduinoIDE-Portable-2.3.11-Windows-x64.zip`.
+
+The workflow can also be started manually with **Actions → Arduino IDE offline
+portable → Run workflow**. The resulting archive contains the Arduino IDE
+program and `Start-ArduinoIDE.exe`, but **not ESP32 cores, toolchains or
+libraries**. Installing those packages may still require internet access; see
+`ArduinoIDE-Portable-OFFLINE-README.txt` for the offline layout and limitation.
+
 ## Build on Windows
 
 Requirements: Windows 10/11 x64, PowerShell 5.1+, Zig and NSIS. The script uses

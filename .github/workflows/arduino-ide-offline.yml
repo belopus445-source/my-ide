@@ -1,0 +1,123 @@
+name: Arduino IDE offline portable
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/arduino-ide-offline.yml
+      - arduino-ide/package_offline.py
+      - arduino-ide/tests/test_package_offline.py
+      - arduino-ide/Start-ArduinoIDE.cpp
+      - arduino-ide/resources.rc
+      - arduino-ide/app.manifest
+      - arduino-ide/ArduinoIDE-Portable-OFFLINE-README.txt
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Download and verify official Arduino IDE ZIP
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $directory = Join-Path $env:RUNNER_TEMP 'arduino-ide-offline'
+          New-Item -ItemType Directory -Path $directory -Force | Out-Null
+          & gh release download 'с' --repo $env:GITHUB_REPOSITORY --pattern 'arduino-ide_2.3.11_Windows_64bit.zip' --dir $directory
+          if ($LASTEXITCODE -ne 0) { throw "GitHub release download failed with exit code $LASTEXITCODE." }
+          $archive = Join-Path $directory 'arduino-ide_2.3.11_Windows_64bit.zip'
+          $expected = 'c52f6bb6ae8ca511875d28b76d552c835a2f8c4dc0ef823614e0a107021a0544'
+          $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "Official ZIP SHA-256 mismatch: $actual" }
+          $size = (Get-Item -LiteralPath $archive).Length
+          if ($size -ne 208049500) { throw "Official ZIP size mismatch: $size" }
+          Write-Output "Official ZIP verified: $archive"
+
+      - name: Download pinned Zig toolchain
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP 'zig-win32-x64-0.17.0.tgz'
+          $url = 'https://registry.npmjs.org/@zigc/win32-x64/-/win32-x64-0.17.0.tgz'
+          $expected = 'f9c87d6e5d2185f4be5760d41f154b7d2687065806f3918b335511e9e78dc9c2'
+          Invoke-WebRequest -Uri $url -OutFile $archive -UseBasicParsing
+          $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "Zig archive SHA-256 mismatch: $actual" }
+          $destination = Join-Path $env:RUNNER_TEMP 'zig-package'
+          New-Item -ItemType Directory -Path $destination -Force | Out-Null
+          tar -xzf $archive -C $destination
+          if ($LASTEXITCODE -ne 0) { throw "Zig extraction failed with exit code $LASTEXITCODE." }
+          if (-not (Test-Path -LiteralPath (Join-Path $destination 'package/bin/zig.exe'))) {
+            throw 'Zig executable was not found after extraction.'
+          }
+
+      - name: Test offline packager
+        shell: powershell
+        run: |
+          python -m unittest arduino-ide/tests/test_package_offline.py -v
+          if ($LASTEXITCODE -ne 0) { throw "Offline packager tests failed with exit code $LASTEXITCODE." }
+
+      - name: Build Windows x64 launcher
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zig = Join-Path $env:RUNNER_TEMP 'zig-package/package/bin/zig.exe'
+          $build = Join-Path $env:GITHUB_WORKSPACE 'build/arduino-ide'
+          New-Item -ItemType Directory -Path $build -Force | Out-Null
+          $resources = Join-Path $build 'resources.o'
+          $launcher = Join-Path $build 'Start-ArduinoIDE.exe'
+          Push-Location $env:GITHUB_WORKSPACE
+          try {
+            & $zig rc /:target X64 /fo $resources 'arduino-ide/resources.rc'
+            if ($LASTEXITCODE -ne 0) { throw "Launcher resource build failed with exit code $LASTEXITCODE." }
+            & $zig c++ -std=c++17 -target x86_64-windows-gnu -O2 -s `
+              'arduino-ide/Start-ArduinoIDE.cpp' $resources `
+              -o $launcher -lshell32 -luser32
+            if ($LASTEXITCODE -ne 0) { throw "Launcher build failed with exit code $LASTEXITCODE." }
+          } finally {
+            Pop-Location
+          }
+
+      - name: Package offline archive
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $source = Join-Path $env:RUNNER_TEMP 'arduino-ide-offline/arduino-ide_2.3.11_Windows_64bit.zip'
+          $output = Join-Path $env:GITHUB_WORKSPACE 'build/arduino-ide/ArduinoIDE-Portable-2.3.11-Windows-x64.zip'
+          python arduino-ide/package_offline.py `
+            --archive $source `
+            --launcher (Join-Path $env:GITHUB_WORKSPACE 'build/arduino-ide/Start-ArduinoIDE.exe') `
+            --readme 'arduino-ide/ArduinoIDE-Portable-OFFLINE-README.txt' `
+            --license 'licenses/arduino-ide-LICENSE.txt' `
+            --output $output
+          if ($LASTEXITCODE -ne 0) { throw "Offline packaging failed with exit code $LASTEXITCODE." }
+
+      - name: Upload Actions artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: arduino-ide-portable-offline-windows-x64
+          path: build/arduino-ide/ArduinoIDE-Portable-2.3.11-Windows-x64.zip
+          if-no-files-found: error
+
+      - name: Publish offline archive to release
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:GITHUB_WORKSPACE 'build/arduino-ide/ArduinoIDE-Portable-2.3.11-Windows-x64.zip'
+          & gh release upload 'с' $archive --repo $env:GITHUB_REPOSITORY --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Release upload failed with exit code $LASTEXITCODE." }
