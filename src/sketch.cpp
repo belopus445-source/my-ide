@@ -97,19 +97,15 @@ void parse_library_directive(const std::string& line, std::string& pending_name,
 } // namespace
 
 std::string normalize(std::string_view value) {
+    // Library names in the wild differ only by separators: for example the
+    // AsyncTCP registry name and the "Async TCP" library.properties name.
+    // Ignore case and all separators so installed-library checks do not
+    // reinstall the same library on every build.
     std::string result;
     result.reserve(value.size());
-    bool previous_separator = false;
     for (unsigned char c : value) {
-        if (std::isalnum(c)) {
-            result.push_back(static_cast<char>(std::tolower(c)));
-            previous_separator = false;
-        } else if (!result.empty() && !previous_separator) {
-            result.push_back('-');
-            previous_separator = true;
-        }
+        if (std::isalnum(c)) result.push_back(static_cast<char>(std::tolower(c)));
     }
-    while (!result.empty() && result.back() == '-') result.pop_back();
     return result;
 }
 

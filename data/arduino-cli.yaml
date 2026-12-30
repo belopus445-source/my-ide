@@ -1,8 +1,10 @@
 # Template only. ESP32Studio writes an absolute per-user configuration to
 # arduino-cli.yaml in the selected program directory at startup.
+# package_index.json and library_index.json are materialized locally by the
+# bootstrap component before every CLI invocation. No default Arduino index
+# or additional board URL is needed.
 board_manager:
-  additional_urls:
-    - 'https://espressif.github.io/arduino-esp32/package_esp32_index.json'
+  additional_urls: []
   enable_unsafe_install: false
 directories:
   data: 'arduino15'

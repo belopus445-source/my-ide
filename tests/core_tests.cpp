@@ -41,6 +41,7 @@ int main() {
     assert(scan.includes[1].requested_version == "1.4.4");
     assert(scan.includes[2].header == "ArduinoJson.h");
     assert(scan.library_versions.at(sketch::normalize("DHT sensor library")) == "1.4.4");
+    assert(sketch::normalize("AsyncTCP") == sketch::normalize("Async TCP"));
     std::filesystem::remove_all(directory);
     std::cout << "core tests: OK\n";
     return 0;

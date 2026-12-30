@@ -21,15 +21,43 @@ def main() -> None:
 
     arduino = (ROOT / "src/arduino.cpp").read_text(encoding="utf-8")
     install_commands = re.findall(r'L"core", L"install",\s*L"([^"]+)"', arduino)
-    assert install_commands == ["esp32:esp32"], install_commands
+    # The versioned reference is constructed from the pinned bootstrap value;
+    # no unversioned or alternate core installation is allowed.
+    assert install_commands == [], install_commands
+    assert 'L"esp32:esp32@" + widen(wanted_version)' in arduino
+    assert 'ensure_core(fqbn)' in arduino
+    assert arduino.count('ensure_core(fqbn) || !ensure_builtin_tools()') == 2
     for forbidden in ("arduino:avr", "arduino:sam", "arduino:samd", "stm32"):
         assert forbidden not in arduino
 
     build = (ROOT / "build.ps1").read_text(encoding="utf-8")
     for algorithm in ("SHA256", "Get-FileHash", "ConfirmLargeDownload"):
         assert algorithm in build
-    assert "core', 'install', 'esp32:esp32" in build
+    assert "$coreReference = 'esp32:esp32@'" in build
+    assert "@('core', 'install', $coreReference)" in build
+    assert "core', 'update-index" not in build
+    assert "lib', 'update-index" not in build
     assert "$user = Join-Path $data 'user'" in build
+    assert "src/bootstrap.cpp" in build
+    for name in ("bootstrap.json", "library_index.json", "package_esp32_index.json"):
+        assert (ROOT / "data" / name).is_file(), name
+    bootstrap = (ROOT / "src/bootstrap.cpp").read_text(encoding="utf-8")
+    assert "include_builtin" in bootstrap
+    assert "enable_unsafe_install" not in bootstrap
+
+    metadata = json.loads((ROOT / "data/bootstrap.json").read_text(encoding="utf-8"))
+    assert metadata["coreVersion"] == "3.0.7"
+    assert metadata["compilerProperties"]["xtensa-esp32-elf-gcc"] == "esp-x32"
+    for tool in metadata["builtinTools"]:
+        for system in tool["systems"]:
+            assert re.fullmatch(r"SHA-256:[0-9a-fA-F]{64}", system["checksum"])
+            assert system["size"] > 0 and system["url"].startswith("https://")
+    libraries = json.loads((ROOT / "data/library_index.json").read_text(encoding="utf-8"))["libraries"]
+    assert len(libraries) == 9
+    assert "AsyncTCP" in {library["name"] for library in libraries}
+    for library in libraries:
+        assert re.fullmatch(r"SHA-256:[0-9a-fA-F]{64}", library["checksum"])
+        assert library["size"] > 0 and library["url"].startswith("https://")
 
     gui = (ROOT / "src/gui.cpp").read_text(encoding="utf-8")
     assert 'settings.data_dir = application_directory / L"arduino15"' in gui
@@ -41,6 +69,8 @@ def main() -> None:
     assert '$LOCALAPPDATA\\Programs\\ESP32Studio' in nsis
     assert "!insertmacro MUI_PAGE_DIRECTORY" in nsis
     assert "ValidateInstallDirectory" in nsis
+    assert 'CreateDirectory "$INSTDIR"' in nsis
+    assert nsis.index('CreateDirectory "$INSTDIR"') < nsis.index('FileOpen $R0 "$INSTDIR\\.ESP32Studio-install"')
     assert ".ESP32Studio-install" in nsis
     assert "Section \"Uninstall\"" in nsis
     assert 'RMDir /r "$INSTDIR"' not in nsis

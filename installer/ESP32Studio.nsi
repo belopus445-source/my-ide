@@ -70,6 +70,10 @@ Section "ESP32 Studio application" SEC_MAIN
     Call ValidateInstallDirectory
     SetShellVarContext current
     StrCpy $StartMenuFolder "ESP32 Studio"
+    ; MUI_PAGE_DIRECTORY does not guarantee that a new directory exists yet.
+    ; Create it before writing the installation marker, otherwise a clean
+    ; per-user installation fails before any application files are copied.
+    CreateDirectory "$INSTDIR"
     SetOutPath "$INSTDIR"
 
     FileOpen $R0 "$INSTDIR\.ESP32Studio-install" w
@@ -172,6 +176,9 @@ Section "Uninstall"
     Delete "$INSTDIR\data\arduino-cli.yaml"
     Delete "$INSTDIR\data\blink.ino"
     Delete "$INSTDIR\data\curated-boards.json"
+    Delete "$INSTDIR\data\bootstrap.json"
+    Delete "$INSTDIR\data\library_index.json"
+    Delete "$INSTDIR\data\package_esp32_index.json"
     RMDir "$INSTDIR\data"
 
     Delete "$INSTDIR\licenses\NSIS-LICENSE.txt"
@@ -185,6 +192,8 @@ Section "Uninstall"
     Delete "$INSTDIR\source\app.manifest"
     Delete "$INSTDIR\source\arduino.cpp"
     Delete "$INSTDIR\source\arduino.h"
+    Delete "$INSTDIR\source\bootstrap.cpp"
+    Delete "$INSTDIR\source\bootstrap.h"
     Delete "$INSTDIR\source\boards.h"
     Delete "$INSTDIR\source\gui.cpp"
     Delete "$INSTDIR\source\json.cpp"

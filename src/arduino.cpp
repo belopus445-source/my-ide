@@ -82,35 +82,58 @@ std::string trim_text(const std::string& value) {
     return value.substr(first, last - first + 1);
 }
 
-std::vector<std::string> library_file_includes(const std::filesystem::path& directory) {
-    std::vector<std::string> result;
-    std::ifstream properties(directory / "library.properties");
+std::map<std::string, std::string> read_library_properties(const std::filesystem::path& directory) {
+    std::map<std::string, std::string> result;
+    std::ifstream input(directory / "library.properties");
     std::string line;
-    while (std::getline(properties, line)) {
-        if (line.rfind("includes=", 0) != 0) continue;
-        std::string list = line.substr(9);
-        size_t start = 0;
-        while (start <= list.size()) {
-            size_t end = list.find(',', start);
-            if (end == std::string::npos) end = list.size();
-            std::string item = trim_text(list.substr(start, end - start));
-            if (!item.empty()) result.push_back(item);
-            if (end == list.size()) break;
-            start = end + 1;
-        }
+    while (std::getline(input, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const size_t equals = line.find('=');
+        if (equals == std::string::npos) continue;
+        result[trim_text(line.substr(0, equals))] = trim_text(line.substr(equals + 1));
     }
-    if (!result.empty()) return result;
+    return result;
+}
+
+std::vector<std::string> property_list(const std::string& value) {
+    std::vector<std::string> result;
+    size_t start = 0;
+    while (start <= value.size()) {
+        size_t end = value.find(',', start);
+        if (end == std::string::npos) end = value.size();
+        const std::string item = trim_text(value.substr(start, end - start));
+        if (!item.empty()) result.push_back(item);
+        if (end == value.size()) break;
+        start = end + 1;
+    }
+    return result;
+}
+
+std::vector<std::string> library_file_includes(const std::filesystem::path& directory) {
+    const auto properties = read_library_properties(directory);
+    const auto declared = properties.find("includes");
+    if (declared != properties.end() && !declared->second.empty()) return property_list(declared->second);
+
     std::error_code ec;
-    auto source = directory / "src";
-    if (!std::filesystem::is_directory(source, ec)) return result;
-    std::filesystem::recursive_directory_iterator it(source, ec), end;
+    const std::filesystem::path source = std::filesystem::is_directory(directory / "src", ec)
+        ? directory / "src" : directory;
+    std::vector<std::string> result;
+    std::filesystem::recursive_directory_iterator it(source, std::filesystem::directory_options::skip_permission_denied, ec), end;
     for (; it != end; it.increment(ec)) {
         if (ec) { ec.clear(); continue; }
+        if (it->is_directory(ec)) {
+            const auto name = lower(it->path().filename().string());
+            if (name == "examples" || name == "test" || name == "tests" || name == ".git")
+                it.disable_recursion_pending();
+            continue;
+        }
         if (!it->is_regular_file(ec)) continue;
-        auto extension = lower(it->path().extension().string());
+        const auto extension = lower(it->path().extension().string());
         if (extension != ".h" && extension != ".hpp" && extension != ".hh") continue;
         result.push_back(it->path().lexically_relative(source).generic_string());
     }
+    std::sort(result.begin(), result.end());
+    result.erase(std::unique(result.begin(), result.end()), result.end());
     return result;
 }
 
@@ -121,7 +144,8 @@ Arduino::Arduino(std::filesystem::path application_directory, Settings settings,
     : application_directory_(std::move(application_directory)), settings_(std::move(settings)),
       log_(std::move(log)), cancelled_(std::move(cancelled)), choose_(std::move(choose)),
       executable_(application_directory_ / "arduino-cli.exe"),
-      config_file_(application_directory_ / "arduino-cli.yaml") {
+      config_file_(application_directory_ / "arduino-cli.yaml"),
+      bootstrap_(application_directory_, std::filesystem::path(settings_.data_dir), log_) {
     // Keep the CLI executable and its configuration together in the selected
     // application directory. The data/user directories are derived from
     // settings_.data_dir in write_config().
@@ -165,28 +189,38 @@ std::vector<std::wstring> Arduino::base_arguments() const {
 
 bool Arduino::write_config(std::string* error) {
     if (error) error->clear();
+    // Additional board URLs are intentionally not a route to other cores.
+    // Accept the official ESP32 URL for compatibility with old settings, but
+    // use the bundled pinned index instead of downloading it again.
+    for (const auto& url : split_urls(settings_.additional_urls)) {
+        if (url != kEsp32Index && url != "https://dl.espressif.com/dl/package_esp32_index.json") {
+            if (error) *error = "Дополнительные URL плат отключены: ESP32 Studio использует только встроенный официальный ESP32 index.";
+            return false;
+        }
+    }
     const std::filesystem::path data_directory = path_from_utf8(Arduino::narrow(settings_.data_dir));
     const std::filesystem::path cli_user_directory = data_directory / L"user";
     const std::filesystem::path downloads_directory = data_directory.parent_path() / L"staging";
     std::error_code ec;
-    std::filesystem::create_directories(data_directory, ec);
-    std::filesystem::create_directories(cli_user_directory, ec);
-    std::filesystem::create_directories(path_from_utf8(Arduino::narrow(settings_.sketchbook_dir)), ec);
-    std::filesystem::create_directories(config_file_.parent_path(), ec);
-    if (ec) {
+    const auto make_directory = [&](const std::filesystem::path& directory) {
+        if (directory.empty()) return true;
+        std::filesystem::create_directories(directory, ec);
+        return !ec;
+    };
+    const std::filesystem::path sketchbook_directory =
+        path_from_utf8(Arduino::narrow(settings_.sketchbook_dir));
+    if (!make_directory(data_directory) || !make_directory(cli_user_directory) ||
+        !make_directory(downloads_directory) || !make_directory(sketchbook_directory) ||
+        !make_directory(config_file_.parent_path())) {
         if (error) *error = "Не удалось создать каталоги настроек: " + ec.message();
         return false;
     }
-    std::vector<std::string> urls = split_urls(settings_.additional_urls);
-    if (urls.empty()) urls.push_back(kEsp32Index);
-    bool has_esp32 = false;
-    for (const auto& url : urls) if (url == kEsp32Index) has_esp32 = true;
-    if (!has_esp32) urls.insert(urls.begin(), kEsp32Index);
-
+    // ESP32 Studio deliberately uses its bundled, validated local indexes.
+    // Leaving additional_urls empty is important: arduino-cli's firstUpdate
+    // would otherwise try to download the default Arduino index (and any
+    // user-supplied URL) before executing even a local list command.
     std::ostringstream yaml;
-    yaml << "board_manager:\n  additional_urls:\n";
-    for (const auto& url : urls) yaml << "    - " << yaml_quote(widen(url)) << "\n";
-    yaml << "  enable_unsafe_install: false\n";
+    yaml << "board_manager:\n  additional_urls: []\n  enable_unsafe_install: false\n";
     yaml << "directories:\n"
          << "  data: " << yaml_quote(settings_.data_dir) << "\n"
          << "  downloads: " << yaml_quote(downloads_directory.wstring()) << "\n"
@@ -213,14 +247,31 @@ bool Arduino::write_config(std::string* error) {
 
 process::Result Arduino::cli(const std::vector<std::wstring>& arguments,
                              DWORD timeout_ms, bool show_output) {
-    if (!write_config()) {
+    return cli_impl(arguments, timeout_ms, show_output, false);
+}
+
+process::Result Arduino::cli_impl(const std::vector<std::wstring>& arguments,
+                                  DWORD timeout_ms, bool show_output, bool include_builtin) {
+    std::string config_error;
+    if (!write_config(&config_error)) {
         process::Result failed;
-        failed.error = "Не удалось подготовить конфигурацию arduino-cli";
+        failed.error = config_error.empty() ? "Не удалось подготовить конфигурацию arduino-cli" : config_error;
+        log(failed.error, true);
         return failed;
     }
     if (!std::filesystem::exists(executable_)) {
         process::Result failed;
         failed.error = "arduino-cli.exe не найден рядом с ESP32Studio.exe";
+        return failed;
+    }
+    // Recreate the indexes on every invocation. This is cheap compared with a
+    // process start and, importantly, also recovers after the user clears the
+    // cache. package_index.json is the default index filename used by CLI;
+    // its presence prevents firstUpdate from downloading package_index.tar.bz2.
+    std::string index_error;
+    if (!bootstrap_.prepare(active_fqbn_, &index_error, include_builtin)) {
+        process::Result failed;
+        failed.error = index_error;
         return failed;
     }
     std::vector<std::wstring> all = base_arguments();
@@ -235,193 +286,244 @@ process::Result Arduino::cli(const std::vector<std::wstring>& arguments,
 
 bool Arduino::core_installed(std::string* error) {
     if (error) error->clear();
-    auto result = cli({L"core", L"list", L"--json"}, 90 * 1000, false);
-    if (!result.started) {
-        if (error) *error = result.error;
-        return false;
-    }
-    if (result.cancelled || result.timed_out) {
-        if (error) *error = result.error;
-        return false;
-    }
-    json::Value root;
-    std::string parse_error;
-    if (!json::parse(result.stdout_text, root, &parse_error)) {
-        if (error) *error = "Некорректный JSON core list: " + parse_error;
-        return false;
-    }
-    if (const auto* message = root.get("error")) {
-        if (error) *error = message->as_string();
-        return false;
-    }
-    if (const auto* platforms = root.get("platforms")) {
-        if (platforms->type == json::Type::Array) {
-            for (const auto& platform : platforms->array) {
-                std::string id = json_string(platform.get("id"));
-                if (id.empty()) id = json_string(platform.get("name"));
-                if (id == kEsp32Core) return true;
-            }
-        }
-    }
-    return false;
+    // Do not initialize arduino-cli just to answer this question. CLI
+    // initialization may install builtin tools or download missing indexes.
+    std::string version;
+    return bootstrap_.core_installed(&version);
 }
 
-bool Arduino::ensure_core() {
+bool Arduino::ensure_builtin_tools() {
     std::string error;
-    if (core_installed(&error)) {
-        log("Ядро esp32:esp32 уже установлено; загрузка не требуется.");
+    if (active_fqbn_.empty()) active_fqbn_ = "esp32:esp32:esp32";
+    // This is the only path that temporarily adds builtin tools to the local
+    // package index. All other CLI calls use the ordinary index without them.
+    if (!bootstrap_.prepare(active_fqbn_, &error, true)) {
+        log("Не удалось подготовить локальные индексы: " + error, true);
+        return false;
+    }
+    std::vector<std::string> missing;
+    if (bootstrap_.builtin_tools_installed(missing)) {
+        if (!bootstrap_.prepare(active_fqbn_, &error, false)) {
+            log("Не удалось восстановить обычный локальный index: " + error, true);
+            return false;
+        }
         return true;
     }
-    if (!error.empty()) {
-        log("Не удалось проверить установленное ядро: " + error, true);
+    std::ostringstream names;
+    for (size_t i = 0; i < missing.size(); ++i) {
+        if (i) names << ", ";
+        names << missing[i];
+    }
+    log("Явная установка служебных discovery tools: " + names.str() +
+        ". Будут скачаны только архивы из pinned metadata; другие ядра не запрашиваются.");
+    const double builtin_mib = static_cast<double>(bootstrap_.selected().builtin_download_bytes) /
+                               (1024.0 * 1024.0);
+    std::ostringstream size_message;
+    size_message << std::fixed << std::setprecision(1)
+                 << "Примерный размер discovery archives: " << builtin_mib << " MiB.";
+    log(size_message.str());
+    auto result = cli_impl({L"core", L"list", L"--json"}, 20 * 60 * 1000, true, true);
+    // Never leave the downloadable builtin package in the ordinary index:
+    // otherwise the next unrelated CLI command could retry downloads silently.
+    std::string restore_error;
+    const bool restored = bootstrap_.prepare(active_fqbn_, &restore_error, false);
+    if (!restored) log("Не удалось восстановить обычный локальный index: " + restore_error, true);
+    if (!result.started || result.exit_code != 0 || result.cancelled || result.timed_out) {
+        log("Не удалось подготовить discovery tools. Проверьте сеть, прокси и журнал.", true);
+        if (!result.error.empty()) log(result.error, true);
         return false;
     }
-    log("Будет установлено ТОЛЬКО ядро esp32:esp32. AVR, SAM, STM32 и другие ядра не будут запрошены.");
-    log("Фактический размер и прогресс загрузки показывает arduino-cli; отменить операцию можно кнопкой «Отмена».");
-    auto update = cli({L"core", L"update-index"}, 15 * 60 * 1000, true);
-    if (!update.started || update.exit_code != 0 || update.cancelled || update.timed_out) {
-        log("Не удалось обновить индекс ESP32. Проверьте интернет, прокси и журнал.", true);
-        if (!update.error.empty()) log(update.error, true);
-        return false;
-    }
-    // Search is informational: it lets the CLI display the available package
-    // metadata, but installation never depends on a parsed size estimate.
-    auto search = cli({L"core", L"search", L"esp32", L"--json"}, 90 * 1000, false);
-    std::string latest_version;
-    if (search.started && search.exit_code == 0) {
-        json::Value root;
-        if (json::parse(search.stdout_text, root)) {
-            if (const auto* platforms = root.get("platforms"); platforms && platforms->type == json::Type::Array) {
-                for (const auto& platform : platforms->array) {
-                    if (json_string(platform.get("id")) == kEsp32Core)
-                        latest_version = json_string(platform.get("latest_version"));
-                }
-            }
-            log("Индекс ESP32 получен. Загрузка будет выполнена только для esp32:esp32.");
+    if (!restored || !bootstrap_.builtin_tools_installed(missing)) {
+        std::ostringstream remaining;
+        for (size_t i = 0; i < missing.size(); ++i) {
+            if (i) remaining << ", ";
+            remaining << missing[i];
         }
+        log("CLI не установил служебные инструменты: " + remaining.str(), true);
+        return false;
     }
-    log_core_size_estimate(latest_version);
-    auto install = cli({L"core", L"install", L"esp32:esp32"}, 45 * 60 * 1000, true);
+    log("Discovery tools установлены успешно.");
+    return true;
+}
+
+bool Arduino::install_plan(const std::wstring& fqbn, bool& core_needed, bool& builtin_needed,
+                           unsigned long long& download_bytes, std::string* error) {
+    if (error) error->clear();
+    active_fqbn_ = narrow(fqbn.empty() ? L"esp32:esp32:esp32" : fqbn);
+    core_needed = true;
+    builtin_needed = true;
+    download_bytes = 0;
+    if (!bootstrap_.prepare(active_fqbn_, error, false)) return false;
+    std::string installed_version;
+    const bool core_present = bootstrap_.core_installed(&installed_version) &&
+                              installed_version == bootstrap_.selected().core_version;
+    std::vector<std::string> missing;
+    const bool required_present = bootstrap_.required_tools_installed(missing);
+    core_needed = !core_present || !required_present;
+    builtin_needed = !bootstrap_.builtin_tools_installed(missing);
+    if (core_needed) download_bytes += bootstrap_.selected().download_bytes;
+    if (builtin_needed) download_bytes += bootstrap_.selected().builtin_download_bytes;
+    return true;
+}
+
+bool Arduino::ensure_core(const std::wstring& fqbn) {
+    active_fqbn_ = narrow(fqbn.empty() ? L"esp32:esp32:esp32" : fqbn);
+    std::string error;
+    if (!bootstrap_.prepare(active_fqbn_, &error, false)) {
+        log("Не удалось подготовить ESP32 index: " + error, true);
+        return false;
+    }
+    const std::string wanted_version = bootstrap_.selected().core_version;
+    std::string installed_version;
+    const bool installed = bootstrap_.core_installed(&installed_version);
+    std::vector<std::string> missing_required, missing_builtin;
+    const bool required_ok = bootstrap_.required_tools_installed(missing_required);
+    bootstrap_.builtin_tools_installed(missing_builtin); // Keep metadata initialized for diagnostics.
+
+    if (installed && installed_version == wanted_version && required_ok) {
+        if (!bootstrap_.write_platform_overrides(&error)) {
+            log("Не удалось применить локальные пути toolchain: " + error, true);
+            return false;
+        }
+        log("Ядро esp32:esp32@" + wanted_version + " и выбранный toolchain уже установлены.");
+        return true;
+    }
+
+    log("Будет установлено ТОЛЬКО esp32:esp32@" + wanted_version +
+        " и toolchain для платы " + active_fqbn_ + ". Другие ядра не будут запрошены.");
+    log_core_size_estimate(wanted_version);
+
+    // core install returns immediately when a platform is already present,
+    // even if a newly selected board needs another compiler. Move only the
+    // platform directory aside (not the tool cache), then restore it if the
+    // installation fails. This makes board switching possible without
+    // deleting previously downloaded toolchain archives.
+    std::filesystem::path platform_directory, backup_directory;
+    if (installed) {
+        platform_directory = bootstrap_.core_directory(installed_version);
+        backup_directory = std::filesystem::path(settings_.data_dir) / "esp32studio-backup" /
+                           (installed_version + "-" + std::to_string(GetTickCount64()));
+        std::error_code ec;
+        std::filesystem::create_directories(backup_directory.parent_path(), ec);
+        std::filesystem::rename(platform_directory, backup_directory, ec);
+        if (ec) {
+            log("Не удалось подготовить переустановку ядра: " + ec.message(), true);
+            return false;
+        }
+        log("Текущая платформа временно исключена из scans CLI для докачки выбранного toolchain.");
+    }
+    auto restore_platform = [&] {
+        if (backup_directory.empty()) return;
+        std::error_code ec;
+        const auto new_directory = bootstrap_.core_directory(wanted_version);
+        std::filesystem::remove_all(new_directory, ec);
+        ec.clear();
+        std::filesystem::rename(backup_directory, platform_directory, ec);
+        if (ec) log("Не удалось восстановить предыдущую платформу: " + ec.message(), true);
+    };
+
+    const std::wstring reference = L"esp32:esp32@" + widen(wanted_version);
+    auto install = cli({L"core", L"install", reference}, 60 * 60 * 1000, true);
     if (!install.started || install.exit_code != 0 || install.cancelled || install.timed_out) {
-        log("Установка ядра esp32:esp32 не завершена. Другие ядра не устанавливались.", true);
+        restore_platform();
+        log("Установка esp32:esp32@" + wanted_version + " не завершена. Другие ядра не устанавливались.", true);
         if (!install.error.empty()) log(install.error, true);
         return false;
     }
-    log("Ядро esp32:esp32 установлено успешно.");
+
+    if (!bootstrap_.required_tools_installed(missing_required)) {
+        std::ostringstream remaining;
+        for (size_t i = 0; i < missing_required.size(); ++i) {
+            if (i) remaining << ", ";
+            remaining << missing_required[i];
+        }
+        log("Core установлен, но выбранный toolchain неполон: " + remaining.str(), true);
+        restore_platform();
+        return false;
+    }
+    if (!bootstrap_.write_platform_overrides(&error)) {
+        log("Не удалось применить локальные пути toolchain: " + error, true);
+        restore_platform();
+        return false;
+    }
+    std::string verified_version;
+    if (!bootstrap_.core_installed(&verified_version) || verified_version != wanted_version) {
+        log("CLI не подтвердил установку esp32:esp32@" + wanted_version + ".", true);
+        restore_platform();
+        return false;
+    }
+    if (!backup_directory.empty()) {
+        std::error_code ec;
+        std::filesystem::remove_all(backup_directory, ec);
+    }
+    log("Ядро esp32:esp32@" + wanted_version + " и выбранный toolchain установлены успешно.");
     return true;
 }
 
 void Arduino::log_core_size_estimate(const std::string& latest_version) {
-    const auto index_path = path_from_utf8(narrow(settings_.data_dir)) / "package_index.json";
-    std::ifstream input(index_path, std::ios::binary);
-    if (!input) {
-        log("Оценочный размер ядра недоступен локально; arduino-cli покажет размер и прогресс загрузки.");
-        return;
-    }
-    std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-    json::Value root;
-    if (!json::parse(text, root)) {
-        log("Не удалось разобрать package_index.json для оценки размера; размер покажет arduino-cli.");
-        return;
-    }
-    const auto* packages = root.get("packages");
-    if (!packages || packages->type != json::Type::Array) return;
-    const json::Value* selected_platform = nullptr;
-    const json::Value* esp32_package = nullptr;
-    for (const auto& package : packages->array) {
-        if (json_string(package.get("name")) != "esp32") continue;
-        esp32_package = &package;
-        const auto* platforms = package.get("platforms");
-        if (!platforms || platforms->type != json::Type::Array) continue;
-        for (const auto& platform : platforms->array) {
-            if (json_string(platform.get("architecture")) != "esp32") continue;
-            if (!latest_version.empty()) {
-                if (json_string(platform.get("version")) == latest_version) {
-                    selected_platform = &platform;
-                    break;
-                }
-            } else if (!selected_platform) selected_platform = &platform;
-        }
-        if (selected_platform) break;
-    }
-    if (!selected_platform && esp32_package) {
-        const auto* platforms = esp32_package->get("platforms");
-        if (platforms && platforms->type == json::Type::Array) {
-            for (const auto& platform : platforms->array)
-                if (json_string(platform.get("architecture")) == "esp32") { selected_platform = &platform; break; }
-        }
-    }
-    if (!selected_platform || !esp32_package) {
-        log("В индексе не найден esp32:esp32; оценить размер нельзя.");
-        return;
-    }
-    unsigned long long total = 0;
-    if (const auto* resources = selected_platform->get("resources"); resources) {
-        if (const auto* size = resources->get("size"); size) total += static_cast<unsigned long long>(size->as_number(0));
-    }
-    std::set<std::string> counted_tools;
-    if (const auto* dependencies = selected_platform->get("toolsDependencies");
-        dependencies && dependencies->type == json::Type::Array) {
-        const auto* tools = esp32_package->get("tools");
-        for (const auto& dependency : dependencies->array) {
-            std::string name = json_string(dependency.get("name"));
-            std::string version = json_string(dependency.get("version"));
-            std::string packager = json_string(dependency.get("packager"));
-            if (name.empty() || !tools || tools->type != json::Type::Array) continue;
-            for (const auto& tool : tools->array) {
-                if (json_string(tool.get("name")) != name || json_string(tool.get("version")) != version) continue;
-                std::string key = packager + "/" + name + "@" + version;
-                if (!counted_tools.insert(key).second) continue;
-                const auto* systems = tool.get("systems");
-                if (!systems || systems->type != json::Type::Array) continue;
-                for (const auto& system : systems->array) {
-                    std::string host = lower(json_string(system.get("host")) + " " + json_string(system.get("name")));
-                    bool windows = host.find("windows") != std::string::npos || host.find("mingw") != std::string::npos;
-                    bool x64 = host.find("x86_64") != std::string::npos || host.find("x86-64") != std::string::npos;
-                    if (!windows || !x64) continue;
-                    if (const auto* size = system.get("size"); size)
-                        total += static_cast<unsigned long long>(size->as_number(0));
-                }
-            }
-        }
-    }
-    if (!total) {
-        log("В индексе не найдены размеры Windows toolchain; arduino-cli покажет фактический прогресс.");
+    const double mib = static_cast<double>(bootstrap_.estimated_download_bytes()) /
+                       (1024.0 * 1024.0);
+    if (mib <= 0) {
+        log("Оценочный размер набора недоступен; arduino-cli покажет фактический прогресс.");
         return;
     }
     std::ostringstream message;
     message << std::fixed << std::setprecision(1)
-            << "Ориентировочный размер загрузки esp32:esp32 + Windows toolchain: "
-            << (static_cast<double>(total) / (1024.0 * 1024.0)) << " MiB (по package_index.json).";
+            << "Полный набор esp32:esp32@" << latest_version
+            << " + выбранный Windows toolchain + builtin tools: примерно "
+            << mib << " MiB. Уже кэшированные архивы будут использованы повторно.";
     log(message.str());
 }
 
 std::vector<Library> Arduino::installed_libraries(const std::wstring& fqbn) {
+    (void)fqbn; // The filesystem inventory is board-independent; compatibility
+                // is checked when a candidate is selected for installation.
     std::vector<Library> result;
-    std::vector<std::wstring> args{L"lib", L"list", L"--all", L"--json"};
-    if (!fqbn.empty()) {
-        args.push_back(L"--fqbn");
-        args.push_back(fqbn);
+    const std::filesystem::path data_directory(settings_.data_dir);
+    std::vector<std::filesystem::path> roots = {
+        data_directory / "user" / "libraries",
+        data_directory / "packages" / "builtin" / "libraries",
+        data_directory / "libraries"
+    };
+    // Libraries bundled with the installed ESP32 core live below the core
+    // version directory, not below data/user. Include them so core-provided
+    // headers such as WiFi, SD and ESP32Servo are not mistaken for missing
+    // third-party libraries.
+    const std::filesystem::path core_root = data_directory / "packages" / "esp32" / "hardware" / "esp32";
+    std::error_code core_error;
+    for (std::filesystem::directory_iterator it(core_root, core_error), end;
+         it != end; it.increment(core_error)) {
+        if (core_error) { core_error.clear(); continue; }
+        if (it->is_directory(core_error) && !core_error &&
+            std::filesystem::is_directory(it->path() / "libraries", core_error) && !core_error)
+            roots.push_back(it->path() / "libraries");
+        core_error.clear();
     }
-    auto cli_result = cli(args, 90 * 1000, false);
-    json::Value root;
-    if (!cli_result.started || !json::parse(cli_result.stdout_text, root)) return result;
-    const auto* installed = root.get("installed_libraries");
-    if (!installed || installed->type != json::Type::Array) return result;
-    for (const auto& item : installed->array) {
-        const auto* library = item.get("library");
-        if (!library) library = &item;
-        Library entry;
-        entry.name = json_string(library->get("name"));
-        entry.version = json_string(library->get("version"));
-        std::string directory = json_string(library->get("install_dir"));
-        if (!directory.empty()) entry.install_dir = path_from_utf8(directory);
-        entry.includes = json_strings(library->get("provides_includes"));
-        if (entry.includes.empty()) entry.includes = json_strings(library->get("includes"));
-        if (entry.includes.empty() && !entry.install_dir.empty())
-            entry.includes = library_file_includes(entry.install_dir);
-        if (!entry.name.empty()) result.push_back(std::move(entry));
+    std::set<std::string> seen;
+    for (const auto& root : roots) {
+        std::error_code ec;
+        if (!std::filesystem::is_directory(root, ec) || ec) continue;
+        for (std::filesystem::directory_iterator it(root, ec), end; it != end; it.increment(ec)) {
+            if (ec) { ec.clear(); continue; }
+            if (!it->is_directory(ec) || ec) { ec.clear(); continue; }
+            const auto directory = it->path();
+            const auto properties = read_library_properties(directory);
+            const auto name = properties.find("name");
+            const auto version = properties.find("version");
+            Library entry;
+            entry.name = name != properties.end() ? name->second : directory.filename().string();
+            entry.version = version != properties.end() ? version->second : std::string();
+            entry.install_dir = directory;
+            const auto includes = properties.find("includes");
+            if (includes != properties.end()) entry.includes = property_list(includes->second);
+            if (entry.includes.empty()) entry.includes = library_file_includes(directory);
+            if (!entry.name.empty() && seen.insert(directory.string()).second)
+                result.push_back(std::move(entry));
+        }
     }
+    std::sort(result.begin(), result.end(), [](const Library& a, const Library& b) {
+        return sketch::normalize(a.name) < sketch::normalize(b.name);
+    });
     return result;
 }
 
@@ -508,6 +610,7 @@ std::vector<Candidate> Arduino::search_libraries(const std::string& query, std::
         if (details) {
             candidate.version = json_string(details->get("version"));
             candidate.architectures = json_strings(details->get("architectures"));
+            candidate.provides = json_strings(details->get("provides_includes"));
         }
         if (candidate.name.empty()) continue;
         std::string key = sketch::normalize(candidate.name) + "@" + candidate.version;
@@ -520,21 +623,40 @@ std::vector<Candidate> Arduino::search_header(const std::string& header, std::st
     // Arduino CLI 1.4.x accepts the QV provides:Header.h form for the
     // providesIncludes index field. The equals form is not reliable across
     // CLI versions, so use the form verified against 1.4.1.
-    auto all = search_libraries("provides:" + header, error);
-    all.erase(std::remove_if(all.begin(), all.end(), [this](const Candidate& c) { return !compatible(c); }), all.end());
+    std::string query_header = header;
+    std::replace(query_header.begin(), query_header.end(), '\\', '/');
+    auto all = search_libraries("provides:" + query_header, error);
+    const std::string wanted_full = lower(query_header);
+    const std::string wanted_base = lower(sketch::header_key(query_header));
+    all.erase(std::remove_if(all.begin(), all.end(), [&](const Candidate& candidate) {
+        if (!compatible(candidate)) return true;
+        if (candidate.provides.empty()) return false;
+        for (const auto& provided : candidate.provides) {
+            std::string value = lower(provided);
+            std::replace(value.begin(), value.end(), '\\', '/');
+            const bool simple_header = query_header.find('/') == std::string::npos &&
+                                       value.find('/') == std::string::npos;
+            if (value == wanted_full || (simple_header && lower(sketch::header_key(value)) == wanted_base))
+                return false;
+        }
+        return true;
+    }), all.end());
     return all;
 }
 
-bool Arduino::install_library(const std::string& specification) {
+bool Arduino::install_library(const std::string& specification, const std::wstring& fqbn) {
     if (specification.empty()) return false;
+    if (!fqbn.empty()) active_fqbn_ = narrow(fqbn);
     log("Устанавливаю библиотеку: " + specification);
+    // The curated index is local. CLI resolves dependencies from that same
+    // index and downloads only the selected archives, with SHA-256 checks.
     auto result = cli({L"lib", L"install", Arduino::widen(specification)}, 30 * 60 * 1000, true);
     if (!result.started || result.exit_code != 0 || result.cancelled || result.timed_out) {
-        log("Не удалось установить " + specification + ". Проверьте интернет и журнал.", true);
+        log("Не удалось установить " + specification + ". Проверьте интернет, прокси и журнал.", true);
         if (!result.error.empty()) log(result.error, true);
         return false;
     }
-    log("Библиотека " + specification + " установлена.");
+    log("Библиотека " + specification + " установлена (включая необходимые зависимости).");
     return true;
 }
 
@@ -551,12 +673,19 @@ bool Arduino::uninstall_library(const std::string& name) {
 }
 
 bool Arduino::update_library_index() {
-    log("Обновляю индекс библиотек Arduino (небольшой метаданные-файл).");
-    auto result = cli({L"lib", L"update-index"}, 15 * 60 * 1000, true);
-    if (!result.started || result.exit_code != 0 || result.cancelled || result.timed_out) {
-        log("Не удалось обновить индекс библиотек. Проверьте интернет или прокси.", true);
+    // The application intentionally ships a pinned, curated library catalog.
+    // Refreshing it means restoring that catalog locally, never downloading
+    // the default Arduino catalog (which could expose unrelated packages).
+    std::string error;
+    if (!bootstrap_.ensure_library_index(&error)) {
+        log("Не удалось восстановить curated library index: " + error, true);
         return false;
     }
+    if (!bootstrap_.prepare(active_fqbn_, &error, false)) {
+        log("Не удалось обновить локальные индексы: " + error, true);
+        return false;
+    }
+    log("Локальные curated indexes проверены; pinned версии не изменены.");
     return true;
 }
 
@@ -595,7 +724,8 @@ bool Arduino::prepare_libraries(const std::filesystem::path& sketch_directory,
                 }
             }
             if (!requested_missing && (is_core_header(use.header) || header_installed(use.header, libraries))) continue;
-            std::string key = sketch::header_key(use.header);
+            std::string key = sketch::header_key(use.header) + "|" +
+                              sketch::normalize(use.requested_library) + "@" + use.requested_version;
             if (attempted.count(key)) {
                 log("Библиотека для " + use.header + " установлена, но CLI не сообщает этот заголовок. Проверьте библиотеку.", true);
                 return false;
@@ -639,6 +769,13 @@ bool Arduino::prepare_libraries(const std::filesystem::path& sketch_directory,
                 auto it = scan.library_versions.find(sketch::normalize(selected.name));
                 if (it != scan.library_versions.end()) requested_version = it->second;
             }
+            const std::string indexed_version = selected.version;
+            if (!requested_version.empty() && requested_version != indexed_version) {
+                log("Запрашиваемая версия " + selected.name + "@" + requested_version +
+                    " отсутствует в pinned curated index (доступна " + indexed_version +
+                    "). Обновите pinned metadata явно.", true);
+                return false;
+            }
             if (!requested_version.empty()) selected.version = requested_version;
             bool already = false;
             for (const auto& library : libraries) {
@@ -653,7 +790,7 @@ bool Arduino::prepare_libraries(const std::filesystem::path& sketch_directory,
             message << "Нужен заголовок " << use.header << " (" << use.file.filename().string()
                     << ":" << use.line << ").";
             log(message.str());
-            if (!install_library(selected.specification())) return false;
+            if (!install_library(selected.specification(), fqbn)) return false;
             libraries_changed_ = true;
             installed_something = true;
             break; // Re-read installed_libraries after every installation.
@@ -670,6 +807,14 @@ std::filesystem::path Arduino::build_directory(const std::filesystem::path& sket
 
 process::Result Arduino::compile(const std::filesystem::path& sketch_directory,
                                  const std::wstring& fqbn) {
+    // Compile is an explicit user operation. Ensure the selected ESP32 core
+    // and its compiler first; the old prepare_libraries-only path could call
+    // CLI without ever installing the core.
+    if (!ensure_core(fqbn) || !ensure_builtin_tools()) {
+        process::Result failed;
+        failed.error = "Подготовка ESP32 core/toolchain/discovery tools не завершена";
+        return failed;
+    }
     if (!prepare_libraries(sketch_directory, fqbn, settings_.auto_install_libraries)) {
         process::Result failed;
         failed.error = "Подготовка библиотек не завершена";
@@ -693,7 +838,8 @@ process::Result Arduino::compile(const std::filesystem::path& sketch_directory,
             result = run_compile();
         }
     }
-    if (result.exit_code == 0 && !result.cancelled && !result.timed_out) log("Компиляция завершена успешно.");
+    if (result.started && result.exit_code == 0 && !result.cancelled && !result.timed_out)
+        log("Компиляция завершена успешно.");
     else if (!result.error.empty()) log(result.error, true);
     else log("Компиляция завершилась с ошибкой. Смотрите сообщения выше.", true);
     return result;
@@ -704,6 +850,12 @@ process::Result Arduino::upload(const std::filesystem::path& sketch_directory,
     if (port.empty()) {
         process::Result failed;
         failed.error = "Выберите COM-порт ESP32";
+        log(failed.error, true);
+        return failed;
+    }
+    if (!ensure_core(fqbn) || !ensure_builtin_tools()) {
+        process::Result failed;
+        failed.error = "Подготовка ESP32 core/toolchain/discovery tools для загрузки не завершена";
         log(failed.error, true);
         return failed;
     }

@@ -32,10 +32,27 @@
 - NSIS 3.x использовался только как компилятор инсталлера. Лицензия NSIS:
   `licenses/NSIS-LICENSE.txt`.
 
-## ESP32 core и библиотеки
+## ESP32 core, toolchain и библиотеки
 
-Ядро загружается во время первой настройки только из официального индекса
-Espressif: https://espressif.github.io/arduino-esp32/package_esp32_index.json
-и только как `esp32:esp32`. Библиотеки загружаются через официальный индекс
-Arduino CLI. Их лицензии находятся в загруженных каталогах библиотек; приложение
-не переписывает и не скрывает эти лицензии.
+`data/package_esp32_index.json` — snapshot официального ESP32 index Espressif
+(https://github.com/espressif/arduino-esp32, ветка `gh-pages`). Приложение не
+загружает default Arduino package index и не добавляет другие board URLs.
+Pinned core `3.0.7` и выбранный toolchain берутся из этого metadata; archive
+URL и SHA-256 проверяются Arduino CLI при установке.
+
+`data/library_index.json` — curated каталог девяти pinned библиотек. Их archive
+URL ведут в официальные GitHub source ZIP (codeload.github.com), а размеры и
+SHA-256 сохранены в JSON. Зависимости DHT/GFX/SSD1306 разрешает
+Arduino CLI из того же каталога. AsyncTCP имеет registry name `AsyncTCP`, хотя
+в `library.properties` ZIP указано `Async TCP`; приложение сравнивает имена без
+регистра и разделителей.
+
+Discovery/monitor archives берутся из официальных releases Arduino:
+`serial-discovery` 1.5.2, `mdns-discovery` 1.1.0 и `serial-monitor` 0.15.0.
+Их SHA-256 записаны в `data/bootstrap.json`; checksum для serial-monitor
+проверена по официальному `v0.15.0-checksums.txt`. Builtin package добавляется
+только во временный explicit installation operation, а не в ordinary CLI index.
+
+Лицензии загруженных библиотек и toolchain находятся в их каталогах после
+установки; приложение не изменяет эти лицензии и не скрывает происхождение
+архивов.

@@ -2,6 +2,7 @@
 
 #include "process.h"
 #include "sketch.h"
+#include "bootstrap.h"
 
 #include <filesystem>
 #include <functional>
@@ -36,6 +37,7 @@ struct Candidate {
     std::string name;
     std::string version;
     std::vector<std::string> architectures;
+    std::vector<std::string> provides;
     std::string specification() const {
         return version.empty() ? name : name + "@" + version;
     }
@@ -61,11 +63,14 @@ public:
                         bool show_output = true);
 
     bool core_installed(std::string* error = nullptr);
-    bool ensure_core();
+    bool ensure_core(const std::wstring& fqbn = L"esp32:esp32:esp32");
+    bool ensure_builtin_tools();
+    bool install_plan(const std::wstring& fqbn, bool& core_needed, bool& builtin_needed,
+                      unsigned long long& download_bytes, std::string* error = nullptr);
     std::vector<Library> installed_libraries(const std::wstring& fqbn = L"");
     std::vector<Candidate> search_header(const std::string& header, std::string* error = nullptr);
     std::vector<Candidate> search_libraries(const std::string& query, std::string* error = nullptr);
-    bool install_library(const std::string& specification);
+    bool install_library(const std::string& specification, const std::wstring& fqbn = L"");
     bool uninstall_library(const std::string& name);
     bool update_library_index();
 
@@ -91,10 +96,14 @@ private:
     ChoiceCallback choose_;
     std::filesystem::path executable_;
     std::filesystem::path config_file_;
+    Bootstrap bootstrap_;
+    std::string active_fqbn_ = "esp32:esp32:esp32";
     bool libraries_changed_ = false;
 
     void log(const std::string& text, bool error = false) const;
     std::vector<std::wstring> base_arguments() const;
+    process::Result cli_impl(const std::vector<std::wstring>& arguments, DWORD timeout_ms,
+                             bool show_output, bool include_builtin);
     bool header_installed(const std::string& header, const std::vector<Library>& libraries) const;
     bool compatible(const Candidate& candidate) const;
     void log_core_size_estimate(const std::string& latest_version);

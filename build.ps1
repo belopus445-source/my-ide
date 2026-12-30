@@ -148,8 +148,75 @@ function Invoke-CliChecked([string]$Executable, [string]$Config, [string[]]$Argu
     if ($LASTEXITCODE -ne 0) { throw "arduino-cli failed with exit code $LASTEXITCODE" }
 }
 
+function New-LocalBootstrapIndex {
+    param(
+        [string]$DataDir,
+        [string]$Board = 'esp32',
+        [switch]$IncludeBuiltin
+    )
+    $catalog = Get-Content -LiteralPath (Join-Path $Root 'data/bootstrap.json') -Raw | ConvertFrom-Json
+    $official = Get-Content -LiteralPath (Join-Path $Root 'data/package_esp32_index.json') -Raw | ConvertFrom-Json
+    $coreVersion = [string]$catalog.coreVersion
+    $boardProperty = $catalog.boardTools.PSObject.Properties.Item($Board)
+    if (-not $boardProperty) { throw "Board $Board is not present in bootstrap.json" }
+    $boardTool = $boardProperty.Value
+    $compiler = [pscustomobject]@{
+        packager = 'esp32'
+        name = [string]$boardTool.compiler
+        version = [string]$boardTool.compilerVersion
+    }
+    $commonTools = @($catalog.commonTools | ForEach-Object {
+        [pscustomobject]@{ packager = 'esp32'; name = [string]$_.name; version = [string]$_.version }
+    })
+    $dependencies = @($compiler) + $commonTools
+    $esp32Package = @($official.packages | Where-Object { $_.name -eq 'esp32' })[0]
+    if (-not $esp32Package) { throw 'The official ESP32 index has no esp32 package' }
+    $platform = @($esp32Package.platforms | Where-Object {
+        $_.version -eq $coreVersion -and $_.architecture -eq 'esp32'
+    })[0]
+    if (-not $platform) { throw "The official ESP32 index has no core $coreVersion" }
+
+    $dependencyJson = @()
+    $toolJson = @()
+    foreach ($dependency in $dependencies) {
+        $tool = @($esp32Package.tools | Where-Object {
+            $_.name -eq $dependency.name -and $_.version -eq $dependency.version
+        })[0]
+        if (-not $tool) { throw "Missing tool $($dependency.name)@$($dependency.version)" }
+        $dependencyJson += [pscustomobject]@{
+            packager = $dependency.packager
+            name = $dependency.name
+            version = $dependency.version
+        }
+        $toolJson += $tool
+    }
+    $platform | Add-Member -NotePropertyName toolsDependencies -NotePropertyValue $dependencyJson -Force
+    $platform.PSObject.Properties.Remove('discoveryDependencies')
+    $platform.PSObject.Properties.Remove('monitorDependencies')
+    $esp32Package | Add-Member -NotePropertyName platforms -NotePropertyValue @($platform) -Force
+    $esp32Package | Add-Member -NotePropertyName tools -NotePropertyValue $toolJson -Force
+    $packages = @($esp32Package)
+
+    if ($IncludeBuiltin) {
+        $builtinPackage = [pscustomobject]@{
+            name = 'builtin'
+            maintainer = 'Arduino'
+            websiteURL = 'https://github.com/arduino'
+            email = 'info@arduino.cc'
+            platforms = @()
+            tools = @($catalog.builtinTools)
+        }
+        $packages += $builtinPackage
+    }
+    $index = [pscustomobject]@{ packages = @($packages) }
+    $json = $index | ConvertTo-Json -Depth 30
+    New-Directory $DataDir
+    [IO.File]::WriteAllText((Join-Path $DataDir 'package_index.json'), $json, [Text.UTF8Encoding]::new($false))
+    Copy-Item -LiteralPath (Join-Path $Root 'data/library_index.json') -Destination (Join-Path $DataDir 'library_index.json') -Force
+}
+
 function Build-OfflinePayload([string]$CliExecutable) {
-    Write-Host 'WARNING: Offline mode downloads the complete ESP32 core and toolchains. This can take several GiB.'
+    Write-Host 'WARNING: Offline mode downloads the pinned ESP32 core, selected Windows toolchain, discovery tools and base libraries. Extracted data can occupy several GiB.'
     New-Directory $OfflineDir
     $data = Join-Path $OfflineDir 'arduino15'
     # Arduino CLI libraries live below data/user, alongside the core and
@@ -160,8 +227,7 @@ function Build-OfflinePayload([string]$CliExecutable) {
     $config = Join-Path $OfflineDir 'arduino-cli.yaml'
     $yaml = @(
         'board_manager:',
-        '  additional_urls:',
-        "    - 'https://espressif.github.io/arduino-esp32/package_esp32_index.json'",
+        '  additional_urls: []',
         '  enable_unsafe_install: false',
         'directories:',
         ('  data: ' + (Yaml-Quote $data)),
@@ -172,11 +238,25 @@ function Build-OfflinePayload([string]$CliExecutable) {
         'locale: ru'
     ) -join "`n"
     [IO.File]::WriteAllText($config, $yaml, [Text.UTF8Encoding]::new($false))
-    Invoke-CliChecked $CliExecutable $config @('core', 'update-index')
-    Invoke-CliChecked $CliExecutable $config @('core', 'install', 'esp32:esp32')
-    Invoke-CliChecked $CliExecutable $config @('lib', 'update-index')
-    $baseLibraries = @('ArduinoJson', 'DHT sensor library', 'Adafruit GFX Library', 'Adafruit SSD1306', 'PubSubClient', 'FastLED', 'AsyncTCP')
-    Invoke-CliChecked $CliExecutable $config (@('lib', 'install') + $baseLibraries)
+
+    # Include builtin tools only for this explicit build operation. After the
+    # core/tools are installed, restore the ordinary index so a later CLI
+    # invocation cannot silently retry a missing builtin download.
+    New-LocalBootstrapIndex -DataDir $data -Board 'esp32' -IncludeBuiltin
+    $catalog = Get-Content -LiteralPath (Join-Path $Root 'data/bootstrap.json') -Raw | ConvertFrom-Json
+    $coreReference = 'esp32:esp32@' + [string]$catalog.coreVersion
+    Invoke-CliChecked $CliExecutable $config @('core', 'install', $coreReference)
+    New-LocalBootstrapIndex -DataDir $data -Board 'esp32'
+
+    $libraryIndex = Get-Content -LiteralPath (Join-Path $data 'library_index.json') -Raw | ConvertFrom-Json
+    $baseNames = @('ArduinoJson', 'DHT sensor library', 'Adafruit GFX Library',
+                   'Adafruit SSD1306', 'PubSubClient', 'FastLED', 'AsyncTCP')
+    foreach ($name in $baseNames) {
+        $library = @($libraryIndex.libraries | Where-Object { $_.name -eq $name })[0]
+        if (-not $library) { throw "Base library $name is missing from the curated index" }
+        $specification = $library.name + '@' + $library.version
+        Invoke-CliChecked $CliExecutable $config @('lib', 'install', $specification)
+    }
 }
 
 Write-Host "ESP32 Studio build: Mode=$Mode Root=$Root"
@@ -187,6 +267,11 @@ if (Test-Path -LiteralPath $BuildDir) { Remove-Item -LiteralPath $BuildDir -Recu
 New-Directory $AppDir
 
 Ensure-Cli
+# Keep a runnable build/app directory as well as the files embedded by NSIS.
+# The bootstrap reads these files from <application directory>/data at runtime.
+$appData = Join-Path $AppDir 'data'
+New-Directory $appData
+Copy-Item -Path (Join-Path $Root 'data\*') -Destination $appData -Recurse -Force
 $zig = Ensure-Zig
 $makensis = Ensure-Makensis
 
@@ -196,7 +281,7 @@ try {
     Write-Host 'Compiling manifest and version resources...'
     & $zig rc /:target X64 /fo $resourceObject src/resources.rc
     if ($LASTEXITCODE -ne 0) { throw "Resource build failed with exit code $LASTEXITCODE" }
-    $sources = @('src/main.cpp', 'src/gui.cpp', 'src/arduino.cpp', 'src/process.cpp', 'src/sketch.cpp', 'src/json.cpp')
+    $sources = @('src/main.cpp', 'src/gui.cpp', 'src/arduino.cpp', 'src/bootstrap.cpp', 'src/process.cpp', 'src/sketch.cpp', 'src/json.cpp')
     $arguments = @('c++', '-std=c++17', '-target', 'x86_64-windows-gnu', '-O2', '-s', '-Isrc') + $sources
     $arguments += $resourceObject
     $arguments += @('-o', (Join-Path $AppDir 'ESP32Studio.exe'), '-luser32', '-lgdi32', '-lcomctl32', '-lshell32', '-ladvapi32', '-lwininet', '-lole32')

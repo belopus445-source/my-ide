@@ -1,194 +1,185 @@
 # ESP32 Studio
 
-ESP32 Studio — русскоязычная графическая оболочка для `arduino-cli`, заточенная
-под ESP32. Приложение не требует Arduino IDE и не устанавливает AVR, SAM,
-STM32, RP2040 или другие ядра.
+ESP32 Studio — русскоязычная графическая оболочка над **Arduino CLI 1.4.1** для
+ESP32. Arduino IDE не требуется. Приложение и установщик рассчитаны на обычного
+пользователя Windows 10/11 x64; другие платы и ядра (AVR, SAM, STM32, RP2040 и
+т.п.) не устанавливаются.
 
-## Что уже собрано в этой sandbox
+## Архитектура
 
-- `ESP32Studio-Setup.exe` — настоящий per-user NSIS-инсталлер для Windows
-  10/11 x64 (текущая online-сборка занимает около 26 MiB; точный размер и
-  SHA-256 печатаются сборкой). Внутри находятся `ESP32Studio.exe`, `arduino-cli.exe` 1.4.1,
-  curated-список плат, шаблоны и notices/исходники Arduino CLI.
-- Нативное Windows x64 приложение на C++17/Win32, собранное Zig cross-compiler.
-  Electron, .NET и Arduino IDE не нужны.
-- `build.ps1` — воспроизводимая сборка online/offline с проверкой SHA-256.
-- Unit-тесты JSON и рекурсивного сканера include-директив.
+- **C++17 + Win32 API**, кросс-сборка Zig. Electron, .NET и Arduino IDE не
+  нужны.
+- **NSIS**: один per-user `ESP32Studio-Setup.exe`, ярлыки и selective
+  uninstaller. Скетчи сохраняются; кэш удаляется только после отдельного
+  подтверждения.
+- Безопасный process runner: `CreateProcessW`, отдельные аргументы без shell,
+  Unicode-пути, streaming stdout/stderr, timeout и cancellation.
+- Собственный JSON parser для CLI JSON и локальных metadata; regex используется
+  только для разбора `#include` и `library.properties`, а не для JSON.
 
-Текущий артефакт — **online-инсталлер**, а не многогигабайтный offline-пакет.
-Он рассчитан на первый запуск с интернетом. Offline-сборка реализована в
-скрипте, но не собиралась здесь: доступ к `espressif.github.io` и GitHub
-release-assets из песочницы блокируется TLS, а полный ESP32 core с toolchain
-может занимать несколько GiB.
+### Локальные pinned indexes
 
-## Архитектура и почему такой стек
+В `data/` поставляются:
 
-- **C++17 + Win32 API**: небольшой исполняемый файл, прямое использование
-  системных Windows API, отсутствие тяжелого runtime. Zig используется только
-  как кросс-компилятор при сборке.
-- **NSIS**: поддерживает per-user установку без прав администратора,
-  Russian/English UI, shortcuts and a real uninstaller. Он также может
-  компилироваться в Linux, поэтому инсталлер можно было собрать здесь.
-- **Собственный JSON-парсер**: разбирает `core list --json`, `lib list --all
-  --json` и `lib search --json`; не использует regex для JSON.
-- **Безопасный process runner**: `CreateProcessW`, отдельный массив аргументов,
-  quoting по правилам `CommandLineToArgvW`, отдельные stdout/stderr pipes,
-  streaming log, timeout и cancellation через Job Object.
-- **Manifest**: `asInvoker`, `longPathAware=true`, DPI awareness. Пути с
-  пробелами, кириллицей и длинные пути передаются через Unicode Win32 API.
+- `package_esp32_index.json` — snapshot официального ESP32 index Espressif;
+- `library_index.json` — curated каталог девяти pinned библиотек и их
+  dependencies;
+- `bootstrap.json` — core `3.0.7`, compilers для curated плат, common tools и
+  builtin discovery/monitor metadata с SHA-256.
 
-### Только популярные платы, но монолитное ядро
+Перед каждым CLI-вызовом `Bootstrap` формирует локальные
+`<data_dir>/package_index.json` и `<data_dir>/library_index.json`. Их присутствие
+не даёт Arduino CLI 1.4.1 выполнить скрытую first-update загрузку default
+Arduino indexes. Обычный index содержит только выбранный `esp32:esp32` core и
+нужные ему tool dependencies. Builtin package добавляется только во временную
+явную операцию установки discovery tools; после неё ordinary index снова
+восстанавливается.
 
-В UI и `data/curated-boards.json` находятся только:
+Это позволяет ограничить загрузки, но core ESP32 остаётся монолитным пакетом.
+GUI предлагает только curated FQBN, а не все платы из core. Для выбранной платы
+устанавливается только её compiler и общие инструменты; переключение на другую
+curated плату может докачать другой compiler после подтверждения.
 
-`esp32:esp32:esp32`, `esp32s3`, `esp32c3`, `esp32c6`, `esp32h2`,
-`nodemcu-32s`, `esp32wrover`, `esp32doit-devkit-v1`, `esp32s2`.
+Curated список:
 
-Мастер выполняет ровно `arduino-cli core install esp32:esp32`. Arduino CLI
-устанавливает ядро как один пакет; штатно нельзя установить отдельные платы
-из этого пакета. Приложение **не удаляет toolchain вручную**, потому что это
-может сломать другие ESP32-платы. Вместо этого ограничен список FQBN в GUI,
-а все загрузки и их прогресс видны в журнале. Дополнительные URL можно указать
-в настройках для продвинутого использования, но автоматическая команда
-установки ядра всё равно содержит только `esp32:esp32`.
+`esp32:esp32:esp32`, `esp32:esp32:esp32s3`, `esp32:esp32:esp32c3`,
+`esp32:esp32:esp32c6`, `esp32:esp32:esp32h2`, `esp32:esp32:nodemcu-32s`,
+`esp32:esp32:esp32wrover`, `esp32:esp32:esp32doit-devkit-v1`,
+`esp32:esp32:esp32s2`.
 
 ## Установка и первый запуск
 
-1. Запустите `ESP32Studio-Setup.exe` от обычного пользователя. На странице
-   выбора каталога можно указать другую папку. По умолчанию используется
-   `%LOCALAPPDATA%\Programs\ESP32Studio`; для установки без администратора
-   используйте каталог текущего пользователя. Выбранный каталог должен быть
-   новым или пустым. Повторная установка разрешена только в каталог с маркером
-   предыдущей установки ESP32 Studio; корень диска, Windows и системные каталоги
-   отклоняются.
-2. При первом запуске откроется мастер. Выберите плату и запустите мастер.
-3. Мастер показывает, что будет установлено только `esp32:esp32`, оценивает
-   размер по `package_index.json`, затем показывает прогресс `arduino-cli`.
-   AVR и другие ядра не запрашиваются.
-4. По умолчанию предлагаются базовые библиотеки: ArduinoJson, DHT sensor
-   library, Adafruit GFX Library, Adafruit SSD1306, PubSubClient, FastLED и
-   AsyncTCP. WiFi и Preferences поставляются ядром. ESPAsyncWebServer не
-   устанавливается молча: его совместимость с AsyncTCP/core лучше проверять
-   отдельно через менеджер библиотек.
-5. Создаётся скетч `Blink` для выбранной платы. Нажмите **Скомпилировать**.
+1. Запустите `ESP32Studio-Setup.exe` от обычного пользователя. По умолчанию
+   используется `%LOCALAPPDATA%\Programs\ESP32Studio`; выбранный каталог должен
+   быть новым, пустым или ранее созданным установщиком ESP32 Studio.
+2. При первом запуске открывается мастер. Выберите curated плату.
+3. До загрузки мастер показывает состав операции и примерный объём архивов и
+   просит подтверждение. Кэшированные архивы не скачиваются повторно. Есть
+   cancel и понятный журнал CLI.
+4. Мастер устанавливает только `esp32:esp32@3.0.7`, выбранный toolchain и
+   discovery tools. Затем по выбору ставит базовые библиотеки:
+   `ArduinoJson`, `DHT sensor library`, `Adafruit GFX Library`,
+   `Adafruit SSD1306`, `PubSubClient`, `FastLED`, `AsyncTCP`. Зависимости
+   `Adafruit Unified Sensor` и `Adafruit BusIO` разрешаются из curated index.
+   `WiFi` и `Preferences` поставляются core. `ESPAsyncWebServer` не добавляется
+   молча из-за совместимости с AsyncTCP/core.
+5. Создайте Blink для выбранной платы и нажмите **Скомпилировать**.
 
-Вся сетевая активность видна в окне журнала. Приложение не содержит телеметрии,
-рекламы, майнинга или скрытых update-запросов. Индикатор сети использует только
-проверку состояния подключений, без ping или скрытой передачи данных.
+AsyncTCP имеет registry name `AsyncTCP`, а в `library.properties` ZIP указано
+`Async TCP`. Сравнение имён игнорирует регистр и разделители, поэтому повторная
+установка не запускается из-за этого различия.
 
-## Компиляция, автоматические библиотеки и загрузка
+## Компиляция и библиотеки
 
-Редактор поддерживает несколько файлов и подкаталог `src`. Кнопка **Внешний
-редактор** открывает выбранный файл в Notepad; встроенный редактор предназначен
-для быстрого редактирования.
+Перед компиляцией редактируемый файл сохраняется на диск. `Arduino::compile`
+вызывает `ensure_core(fqbn)` и `ensure_builtin_tools()`, а не только проверку
+библиотек; upload использует ту же подготовку. Рекурсивный scanner просматривает
+`.ino`, `.h`, `.hpp`, `.c`, `.cc`, `.cpp` и подкаталоги скетча.
 
-Перед компиляцией рекурсивно сканируются `.ino`, `.h`, `.hpp`, `.c`, `.cpp`
-и связанные исходные файлы. Установленные библиотеки определяются по JSON-полю
-`provides_includes`; заголовки ESP32 core распознаются отдельно. Если включён
-**Автоустановка библиотек**:
+Если включён **Автоустановка библиотек**:
 
 ```cpp
 #include <ArduinoJson.h>
-// lib: DHT sensor library@1.4.4
+// lib: DHT sensor library@1.4.7
 #include <DHT.h>
 ```
 
-приложение покажет `Устанавливаю: ...`, выполнит `arduino-cli lib install`,
-обновит список и при необходимости повторит компиляцию. Если для одного header
-найдено несколько библиотек, открывается GUI-выбор — молчаливого угадывания нет.
-Directive `// lib: Name@version` поддерживает точную версию.
+приложение:
 
-Кнопки **Загрузить** и **Компилировать и загрузить** используют выбранный COM-port
-и `--input-dir` с результатами сборки. Монитор порта поддерживает baud rate,
-отправку строки, очистку и автоскролл. Загрузку и мониторинг на реальном железе необходимо
-проверить на вашей плате; в Linux sandbox физического ESP32 нет.
+- пропускает core headers и уже установленные библиотеки;
+- ищет по локальному `providesIncludes` через JSON `lib search`;
+- показывает, какой header и файл потребовали библиотеку;
+- выполняет `arduino-cli lib install Name@version` с зависимостями;
+- повторяет compile, если установилась дополнительная библиотека;
+- открывает GUI-выбор при нескольких provider для одного header — молчаливого
+  угадывания нет.
 
-Менеджер библиотек позволяет смотреть установленные версии, искать по имени
-или `provides:Header.h`, устанавливать и удалять библиотеки.
+Автоустановка отключается в настройках. Повторная установка уже присутствующей
+библиотеки не выполняется. Для отсутствующей pinned версии даётся понятная
+ошибка вместо незаметной замены на другую версию.
 
-## Настройки, журнал и кэш
+## Интерфейс и данные
 
-- `%LOCALAPPDATA%\ESP32Studio\settings.json` — настройки.
-- `<папка программы>\arduino-cli.exe` и `<папка программы>\arduino-cli.yaml` — CLI и его конфигурация.
-- `<папка программы>\arduino15` — данные Arduino CLI, ядро ESP32, индексы и библиотеки (`arduino15\user\libraries`).
-- `<папка программы>\staging` — временные загруженные архивы CLI.
-- `%LOCALAPPDATA%\ESP32Studio\sketchbook` — скетчи пользователя (библиотеки CLI больше не смешиваются со скетчами).
+Нативный тёмный Win32 interface содержит редактор нескольких файлов, список
+скетча, compile/upload, журнал, менеджер библиотек, настройки, COM-порт и serial
+monitor. Финальная визуальная проверка на Windows ещё требуется; это не
+утверждается как полностью готовый Windows UI.
+
+- `<папка программы>\arduino-cli.exe` и `arduino-cli.yaml` — CLI и config.
+- `<папка программы>\arduino15` — core, indices, archives и библиотеки в
+  `arduino15\user\libraries`.
+- `%LOCALAPPDATA%\ESP32Studio\sketchbook` — скетчи пользователя, отдельно от
+  библиотек CLI.
 - `%LOCALAPPDATA%\ESP32Studio\Logs\esp32studio.log` — постоянный журнал.
-- Кнопка **Очистить кэш Arduino CLI** удаляет только кэш CLI, включая библиотеки, скетчи остаются.
-- При первом запуске версии со старым путём по умолчанию `%LOCALAPPDATA%\ESP32Studio\arduino15`
-  CLI автоматически использует `<папка программы>\arduino15`; старый кэш не удаляется.
-  Пользовательский путь можно изменить в настройках.
-- В настройке `dataDir` задаётся корень CLI; библиотеки автоматически размещаются
-  в `dataDir\user\libraries`, а `sketchbookDir` остаётся отдельным для скетчей.
-- Настройки включают данные/sketchbook пути, дополнительные URL, прокси,
-  автоустановку библиотек, debug-лог и интервал проверки обновлений.
-  Проверка по интервалу и кнопка «Проверить сейчас» видны в журнале и используют
-  тот же отменяемый runner; скрытых фоновых update-запросов нет.
+- Кнопка **Очистить кэш** удаляет только CLI cache; скетчи не трогает. Локальные
+  indexes восстанавливаются из поставляемых `data/` при следующем вызове.
 
-Деинсталлятор удаляет приложение, ярлыки и registry keys. Он удаляет только
-известные файлы, которые установил сам, и не удаляет посторонние файлы в выбранном
-каталоге. Скетчи сохраняются; удаление кэша CLI (в том числе `arduino15` в папке
-программы), журнала и настроек выполняется только после отдельного подтверждения.
+Настройки позволяют задать data/sketchbook paths, proxy, auto-install,
+подробный log и interval. Дополнительные board URLs не являются способом
+установить другие ядра: принимает только официальный ESP32 URL для совместимости
+со старыми настройками, а установка всё равно использует bundled pinned index.
 
 ## Сборка из исходников
 
-Требования для сборки: Windows 10/11 x64, PowerShell 5.1+ (или PowerShell 7),
-Windows `tar.exe` и интернет для первой сборки. Zig и NSIS можно указать своими
-параметрами `-ZigPath` и `-MakensisPath`; иначе скрипт скачивает pinned npm-архивы
-и проверяет их SHA-256. Arduino CLI также скачивается с проверкой SHA-256;
-исходный архив Arduino CLI сохраняется для GPL notices.
+Требования: Windows 10/11 x64, PowerShell 5.1+, Windows `tar.exe` и internet для
+первой сборки. Zig и NSIS можно передать через `-ZigPath` и `-MakensisPath`;
+иначе скрипт скачивает pinned npm archives и проверяет SHA-256. Arduino CLI тоже
+скачивается с проверкой SHA-256, исходный архив сохраняется для GPL notices.
 
-Online (легкий инсталлер, рекомендуемый по умолчанию):
+Online (лёгкий installer, рекомендуемый):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build.ps1 -Mode Online
 ```
 
-Offline (полный payload; требует явного подтверждения больших загрузок):
+Offline (pinned payload; требует явного подтверждения большой загрузки):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build.ps1 `
   -Mode Offline -ConfirmLargeDownload
 ```
 
-Offline-режим во время сборки выполняет `core update-index`,
-`core install esp32:esp32`, `lib update-index` и установку базовых библиотек
-в `build/offline`, затем NSIS включает этот payload в `<папка программы>\arduino15`. Ожидаемый размер —
-несколько GiB; это не скрытая загрузка на конечном ПК, а явная операция сборки.
+Offline build формирует тот же минимальный local index и устанавливает core,
+selected classic-ESP32 toolchain, discovery tools и base libraries в
+`build/offline/arduino15`. Другие curated compilers докачиваются позже после
+подтверждения. Extracted payload может занимать несколько GiB; это не скрытая
+загрузка на конечном ПК. Offline build в этой песочнице не выполнялся: нет
+PowerShell и реальный core archive недоступен из-за network restrictions.
 
-Итоговый файл и его размер/SHA-256 печатаются в конце сборки:
+Итоговый installer, размер и SHA-256 печатаются в конце `build.ps1`.
 
-```text
-ESP32Studio-Setup.exe
-Size: ... bytes
-SHA-256: ...
-```
+## Что проверено и что ещё нужно проверить
 
-## Что проверено здесь, а что ещё требует Windows/железа
+Проверено в этой песочнице:
 
-Проверено в песочнице:
+- `core tests: OK` — JSON, Unicode и recursive include scanner;
+- `bootstrap tests: OK` — все curated FQBN, два режима local index, tool paths,
+  numeric core version selection, executable check для builtin tools и recovery
+  damaged `platform.local.txt`;
+- `static checks: OK`, включая создание install directory и per-user NSIS;
+- полный Windows x64 link всех модулей Zig с manifest/version resources;
+- реальный Arduino CLI 1.4.1 на локальных fixture данных: `provides:DHT.h`,
+  установка ArduinoJson, DHT с зависимостью и `AsyncTCP@3.6.1`, SHA-256;
+- isolated fixture с реальным CLI установил builtin discovery/monitor tools из
+  temporary index и не выдал повторных warnings после возврата ordinary index;
+- isolated core-install fixture проверил selected tool dependencies и
+  expansion `compiler.path` через `board details`; это не реальная сборка ESP32;
+- current online `ESP32Studio-Setup.exe` успешно собран NSIS в песочнице.
 
-- кросс-компиляция Windows x64 EXE и встраивание manifest;
-- компиляция NSIS-инсталлера в настоящий PE `.exe`;
-- unit-тесты JSON (UTF-8/Unicode escapes/roundtrip) и include scanner;
-- реальный JSON-формат Arduino CLI 1.4.1 на локальных fixture-данных;
-- imports application: только системные Windows DLL, без Electron/.NET runtime.
+Не проверено здесь:
 
-Не могло быть проверено здесь:
+- запуск installer и GUI на чистой Windows;
+- downloading и installation реального ESP32 core 3.0.7 (GitHub release
+  redirect/TLS и `fetch_page` HTTP 500 в песочнице);
+- реальная компиляция Blink с ESP32 toolchain;
+- upload и serial monitor на физической ESP32/COM port;
+- выполнение `build.ps1` (online и offline) и deinstaller на Windows.
 
-- запуск установщика и GUI на чистой Windows-компьютер;
-- реальная установка ESP32 core из Espressif (TLS block in sandbox);
-- компиляция Blink с реальным ESP32 toolchain;
-- автоматическая сетевая установка ArduinoJson/DHT;
-- upload и serial monitor на физическом ESP32/COM-port;
-- выполнение deinstaller на Windows.
-
-Эти шаги нужно выполнить на Windows с ESP32 и интернетом. Исходники, скрипт
-сборки и инсталлер готовы для такой проверки; никакой из перечисленных шагов
-не заявляется как пройденный без фактического запуска.
+Эти сценарии нужно проверить на Windows с ESP32 и internet. Fixture и локальные
+архивы не считаются production installation или успешным Blink build.
 
 ## Лицензии
 
-Собственный код — MIT (`LICENSE`). Arduino CLI — GPLv3; полный текст и
-соответствующий исходный архив находятся в `licenses/`. Подробности и hashes
-сторонних компонентов: `THIRD_PARTY_NOTICES.md`.
+Собственный код — MIT (`LICENSE`). Arduino CLI — GPLv3; текст и исходный архив
+находятся в `licenses/`. Происхождение core, toolchain и библиотек, а также
+их hashes описаны в `THIRD_PARTY_NOTICES.md`.

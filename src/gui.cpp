@@ -11,9 +11,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cwctype>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iomanip>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -139,6 +141,28 @@ std::string trim_copy(const std::string& value) {
     if (first == std::string::npos) return {};
     size_t last = value.find_last_not_of(" \t\r\n");
     return value.substr(first, last - first + 1);
+}
+
+// Windows paths are case-insensitive. Return true when parent is the same as
+// child or one of its ancestors; this is used to prevent destructive cache
+// cleanup from reaching user sketches or the application directory.
+bool path_is_prefix(const Path& parent, const Path& child) {
+    auto p = parent.begin();
+    auto c = child.begin();
+    for (; p != parent.end(); ++p) {
+        if (c == child.end()) return false;
+        std::wstring left = p->wstring();
+        std::wstring right = c->wstring();
+        std::transform(left.begin(), left.end(), left.begin(), [](wchar_t value) {
+            return static_cast<wchar_t>(towlower(value));
+        });
+        std::transform(right.begin(), right.end(), right.begin(), [](wchar_t value) {
+            return static_cast<wchar_t>(towlower(value));
+        });
+        if (left != right) return false;
+        ++c;
+    }
+    return true;
 }
 
 json::Value string_value(const std::string& value) {
@@ -365,6 +389,7 @@ public:
 
     std::wstring selected_fqbn() const;
     std::wstring selected_port() const;
+    bool confirm_install(const std::wstring& fqbn);
     void refresh_cache_size();
     unsigned long long directory_size(const Path& path) const;
     void append_serial_data(const std::string& text);
@@ -674,12 +699,16 @@ void App::start_async(std::function<void()> work, std::function<void()> done) {
 }
 
 void App::cancel_operation() {
+    // The worker waits only for ChoiceRequest::finished. Set the operation
+    // cancellation flag first, then let the GUI thread finish the choice and
+    // signal that event; the worker must never free a request still owned by
+    // a posted WM_APP_CHOOSE message or an open choice window.
+    if (cancel_event && (busy || choice_request)) SetEvent(cancel_event);
     if (choice_request) {
         choice_finish(false);
         log("Выбор библиотеки отменён.");
         return;
     }
-    if (busy && cancel_event) SetEvent(cancel_event);
     log("Запрос на отмену операции.");
 }
 
@@ -842,12 +871,38 @@ void App::open_external_editor() {
     if (reinterpret_cast<INT_PTR>(result) <= 32) log("Не удалось открыть внешний редактор (Notepad).", true);
 }
 
+bool App::confirm_install(const std::wstring& fqbn) {
+    bool core_needed = false, builtin_needed = false;
+    unsigned long long download_bytes = 0;
+    std::string plan_error;
+    if (!arduino->install_plan(fqbn, core_needed, builtin_needed, download_bytes, &plan_error)) {
+        log("Не удалось рассчитать состав установки: " + plan_error, true);
+        return false;
+    }
+    if (!core_needed && !builtin_needed) return true;
+    const double mib = static_cast<double>(download_bytes) / (1024.0 * 1024.0);
+    std::wostringstream message;
+    message << L"Перед установкой:\n";
+    if (core_needed) message << L"• только esp32:esp32 и toolchain выбранной платы\n";
+    if (builtin_needed) message << L"• discovery tools для Arduino CLI\n";
+    message << L"• примерный объём архивов: " << std::fixed << std::setprecision(1) << mib
+            << L" MiB\nУже кэшированные архивы повторно не скачиваются.\n"
+            << L"Другие ядра не будут установлены. Продолжить?";
+    HWND parent = wizard_window && IsWindow(wizard_window) ? wizard_window : main_window;
+    return MessageBoxW(parent, message.str().c_str(), L"Подтверждение установки",
+                       MB_YESNO | MB_ICONQUESTION) == IDYES;
+}
+
 void App::compile(bool upload_after) {
     if (current_sketch.empty()) new_sketch();
     if (current_sketch.empty()) return;
+    // The compiler reads files from disk, not from the RichEdit buffer.
+    // Save before starting so an edit cannot be silently omitted from Blink.
+    if (!current_file.empty() && !save_current_file()) return;
     Path sketch = current_sketch;
     std::wstring fqbn = selected_fqbn();
     std::wstring port = selected_port();
+    if (!confirm_install(fqbn)) return;
     start_async([this, sketch, fqbn, upload_after, port] {
         auto result = arduino->compile(sketch, fqbn);
         if (upload_after && result.started && result.exit_code == 0 && !result.cancelled && !result.timed_out)
@@ -871,6 +926,7 @@ void App::upload_only() {
     }
     Path sketch = current_sketch;
     std::wstring fqbn = selected_fqbn();
+    if (!confirm_install(fqbn)) return;
     start_async([this, sketch, fqbn, port] { arduino->upload(sketch, fqbn, port); }, {});
 }
 
@@ -891,6 +947,7 @@ void App::clear_log() {
 }
 
 bool App::choose_library(const std::vector<arduino::Candidate>& candidates, arduino::Candidate& selected) {
+    if (!cancel_event || WaitForSingleObject(cancel_event, 0) == WAIT_OBJECT_0) return false;
     auto* request = new ChoiceRequest;
     request->candidates = candidates;
     request->finished = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -900,9 +957,18 @@ bool App::choose_library(const std::vector<arduino::Candidate>& candidates, ardu
         delete request;
         return false;
     }
-    HANDLE events[] = {request->finished, cancel_event};
-    DWORD wait = WaitForMultipleObjects(2, events, FALSE, INFINITE);
-    bool accepted = wait == WAIT_OBJECT_0 && !request->cancelled;
+    // GUI exclusively completes this request. In particular, do not wait on
+    // cancel_event here: cancellation is delivered to the GUI thread, which
+    // closes the choice window and signals finished before this thread frees
+    // the request. This also covers cancellation before WM_APP_CHOOSE runs.
+    DWORD wait = WaitForSingleObject(request->finished, INFINITE);
+    if (wait != WAIT_OBJECT_0) {
+        // The handle was created above and is closed only by this thread. A
+        // failed wait must not leave a posted pointer to a freed request.
+        log("Не удалось дождаться выбора библиотеки.", true);
+        return false;
+    }
+    bool accepted = !request->cancelled;
     if (accepted) selected = request->selected;
     CloseHandle(request->finished);
     delete request;
@@ -1013,7 +1079,8 @@ void App::library_install() {
     else if (library_mode == 0 && static_cast<size_t>(selection) < installed_cache.size())
         specification = installed_cache[selection].name;
     if (specification.empty()) return;
-    start_async([this, specification] { arduino->install_library(specification); },
+    std::wstring fqbn = selected_fqbn();
+    start_async([this, specification, fqbn] { arduino->install_library(specification, fqbn); },
                 [this] { library_refresh(); });
 }
 
@@ -1035,18 +1102,11 @@ void App::settings_check_updates() {
         next_update_check = GetTickCount64() + static_cast<unsigned long long>(settings.update_check_hours) * 3600000ULL;
     else next_update_check = 0;
     start_async([this] {
-        log("Проверка обновлений индексов ESP32 и библиотек (видимая сетевая операция).");
-        auto core = arduino->cli({L"core", L"update-index"}, 15 * 60 * 1000, true);
-        if (!core.started || core.exit_code != 0 || core.cancelled || core.timed_out) {
-            log("Проверка индекса ESP32 не завершена. Проверьте сеть или прокси.", true);
-            return;
-        }
-        auto libraries = arduino->cli({L"lib", L"update-index"}, 15 * 60 * 1000, true);
-        if (!libraries.started || libraries.exit_code != 0 || libraries.cancelled || libraries.timed_out) {
-            log("Проверка индекса библиотек не завершена.", true);
-            return;
-        }
-        log("Индексы ESP32 и библиотек обновлены.");
+        // ESP32 Studio uses pinned local metadata. Refreshing it must not
+        // silently download the default Arduino catalog or another core.
+        log("Проверка встроенных pinned indexes ESP32 и библиотек...");
+        if (!arduino->update_library_index()) return;
+        log("Локальные indexes в порядке. Для обновления pinned версий пересоберите приложение.");
     }, [this] { refresh_cache_size(); });
 }
 
@@ -1066,7 +1126,7 @@ void App::create_settings_controls(HWND window) {
     HWND data = make_edit(window, ID_SET_DATA, settings.data_dir.c_str(), 185, 10, 540);
     make_label(window, 0, L"Sketchbook", 15, 47, 165);
     HWND sketchbook = make_edit(window, ID_SET_SKETCHBOOK, settings.sketchbook_dir.c_str(), 185, 45, 540);
-    make_label(window, 0, L"Дополнительные URL плат", 15, 82, 165);
+    make_label(window, 0, L"URL ESP32 index", 15, 82, 165);
     HWND urls = make_edit(window, ID_SET_URLS, settings.additional_urls.c_str(), 185, 80, 540);
     make_label(window, 0, L"Прокси (необязательно)", 15, 117, 165);
     HWND proxy = make_edit(window, ID_SET_PROXY, settings.proxy.c_str(), 185, 115, 540);
@@ -1082,13 +1142,13 @@ void App::create_settings_controls(HWND window) {
     HWND hours = make_edit(window, ID_SET_HOURS, std::to_wstring(settings.update_check_hours).c_str(), 185, 223, 100);
     make_button(window, ID_SET_SAVE, L"Сохранить", 15, 265, 120);
     make_button(window, ID_SET_CANCEL, L"Отмена", 145, 265, 120);
-    make_button(window, ID_SET_CHECK_UPDATES, L"Проверить сейчас", 275, 265, 150);
+    make_button(window, ID_SET_CHECK_UPDATES, L"Проверить локальные indexes", 275, 265, 190);
     HWND cache = make_label(window, ID_SET_CACHE_LABEL, L"Кэш: рассчитывается...", 15, 315, 500);
     (void)cache;
     make_button(window, ID_SET_CLEAR_CACHE, L"Очистить кэш Arduino CLI", 15, 350, 220);
     make_label(window, 0, L"Кэш отделён от скетчей. Другие ядра автоматически не устанавливаются.", 15, 395, 700);
-    make_label(window, 0, L"Дополнительные URL плат можно перечислить через запятую;", 15, 420, 700);
-    make_label(window, 0, L"автоматически устанавливается только esp32:esp32.", 15, 445, 700);
+    make_label(window, 0, L"Разрешён только официальный ESP32 URL для старых настроек;", 15, 420, 700);
+    make_label(window, 0, L"другие ядра отклоняются, установка использует bundled index.", 15, 445, 700);
     EnumChildWindows(window, [](HWND child, LPARAM) -> BOOL {
         SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(g_app->font_ui), TRUE);
         return TRUE;
@@ -1141,23 +1201,51 @@ void App::settings_clear_cache() {
     if (answer != IDYES) return;
     Path cache_path(settings.data_dir);
     std::error_code path_error;
-    auto normalized_cache = std::filesystem::weakly_canonical(cache_path, path_error);
-    auto normalized_root = std::filesystem::weakly_canonical(root_directory, path_error);
-    auto normalized_sketchbook = std::filesystem::weakly_canonical(Path(settings.sketchbook_dir), path_error);
-    auto normalized_app = std::filesystem::weakly_canonical(application_directory, path_error);
-    if (path_error) {
+    const auto canonical = [&](const Path& path, Path& result) {
+        result = std::filesystem::weakly_canonical(path, path_error);
+        return !path_error;
+    };
+    Path normalized_cache, normalized_root, normalized_sketchbook, normalized_app;
+    if (!canonical(cache_path, normalized_cache) || !canonical(root_directory, normalized_root) ||
+        !canonical(Path(settings.sketchbook_dir), normalized_sketchbook) ||
+        !canonical(application_directory, normalized_app)) {
         log("Не удалось безопасно проверить путь кэша: " + path_error.message(), true);
         return;
     }
-    if (cache_path.empty() || cache_path == cache_path.root_path() || normalized_cache == normalized_root ||
-        normalized_cache == normalized_sketchbook || normalized_cache == normalized_app) {
-        MessageBoxW(settings_window, L"Безопасная очистка запрещена для корня диска, sketchbook или каталога приложения.",
+    Path normalized_app_cache, normalized_legacy_cache;
+    if (!canonical(application_directory / L"arduino15", normalized_app_cache) ||
+        !canonical(root_directory / L"arduino15", normalized_legacy_cache)) {
+        log("Не удалось безопасно проверить путь кэша: " + path_error.message(), true);
+        return;
+    }
+    const auto same_path = [](const Path& left, const Path& right) {
+        return path_is_prefix(left, right) && path_is_prefix(right, left);
+    };
+    const bool inside_app = path_is_prefix(normalized_app, normalized_cache);
+    const bool inside_root = path_is_prefix(normalized_root, normalized_cache);
+    const bool unsafe_overlap = cache_path.empty() || cache_path == cache_path.root_path() ||
+        path_is_prefix(normalized_cache, normalized_root) ||
+        path_is_prefix(normalized_cache, normalized_app) ||
+        path_is_prefix(normalized_cache, normalized_sketchbook) ||
+        path_is_prefix(normalized_sketchbook, normalized_cache) ||
+        (inside_app && !same_path(normalized_cache, normalized_app_cache)) ||
+        (inside_root && !same_path(normalized_cache, normalized_legacy_cache));
+    if (unsafe_overlap) {
+        MessageBoxW(settings_window,
+                    L"Безопасная очистка запрещена: кэш не может быть корнем диска, sketchbook, родительским каталогом приложения или произвольным каталогом внутри него.",
                     L"ESP32 Studio", MB_OK | MB_ICONWARNING);
         return;
     }
     std::error_code ec;
-    std::filesystem::remove_all(cache_path, ec);
-    std::filesystem::create_directories(Path(settings.data_dir), ec);
+    // Remove the canonical path that was just validated, rather than a
+    // user-supplied path containing '..', a junction, or a symlink.
+    std::filesystem::remove_all(normalized_cache, ec);
+    if (ec) {
+        log("Не удалось полностью очистить кэш: " + ec.message(), true);
+        refresh_cache_size();
+        return;
+    }
+    std::filesystem::create_directories(normalized_cache, ec);
     if (ec) log("Не удалось полностью очистить кэш: " + ec.message(), true);
     else log("Кэш Arduino CLI очищен. Скетчи не удалены.");
     refresh_cache_size();
@@ -1278,7 +1366,8 @@ void App::serial_send() {
     line += L"\r\n";
     std::string bytes = narrow(line);
     DWORD written = 0;
-    if (!WriteFile(serial_handle, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr)) {
+    if (!WriteFile(serial_handle, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) ||
+        written != bytes.size()) {
         log("Ошибка отправки в порт: " + process::windows_error(GetLastError()), true);
         return;
     }
@@ -1342,12 +1431,17 @@ void App::wizard_start() {
         SendMessageW(board_combo, CB_SETCURSEL, board, 0);
     std::wstring fqbn = selected_fqbn();
     bool install_base = SendMessageW(wizard_base_libs, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    if (!confirm_install(fqbn)) {
+        set_wizard_status("Установка не запущена; загрузки не начаты.");
+        return;
+    }
     wizard_succeeded = false;
     SendMessageW(wizard_progress, PBM_SETMARQUEE, TRUE, 30);
     EnableWindow(wizard_start_button, FALSE);
     set_wizard_status("Запуск мастера. Загрузки видны в журнале; другие ядра не будут установлены.");
     start_async([this, fqbn, install_base] {
-        bool ok = arduino->ensure_core();
+        bool ok = arduino->ensure_core(fqbn);
+        if (ok) ok = arduino->ensure_builtin_tools();
         if (ok) ok = arduino->update_library_index();
         if (ok && install_base) {
             const std::vector<std::string> base = {
@@ -1364,7 +1458,7 @@ void App::wizard_start() {
                     log("Базовая библиотека уже установлена: " + name);
                     continue;
                 }
-                if (!arduino->install_library(name)) { ok = false; break; }
+                if (!arduino->install_library(name, fqbn)) { ok = false; break; }
             }
         }
         wizard_succeeded = ok;
@@ -1381,13 +1475,18 @@ void App::show_choice(ChoiceRequest* request) {
     if (!request) return;
     if (choice_window && IsWindow(choice_window)) choice_finish(false);
     choice_request = request;
+    // Cancellation can arrive after the worker posted the message but before
+    // this handler runs. Finish through the same path as a user cancellation
+    // so the worker is released exactly once.
+    if (cancel_event && WaitForSingleObject(cancel_event, 0) == WAIT_OBJECT_0) {
+        choice_finish(false);
+        return;
+    }
     choice_window = CreateWindowExW(WS_EX_DLGMODALFRAME, kChoiceClass, L"Выберите библиотеку",
                                     WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
                                     CW_USEDEFAULT, CW_USEDEFAULT, 600, 390, main_window, nullptr, instance, nullptr);
     if (!choice_window) {
-        request->cancelled = true;
-        SetEvent(request->finished);
-        choice_request = nullptr;
+        choice_finish(false);
         return;
     }
     make_label(choice_window, 0, L"Несколько библиотек предоставляют этот заголовок. Выберите одну:", 15, 12, 550);
@@ -1407,20 +1506,26 @@ void App::show_choice(ChoiceRequest* request) {
 }
 
 void App::choice_finish(bool accepted) {
-    if (!choice_request) return;
+    ChoiceRequest* request = choice_request;
+    if (!request) return;
     if (accepted && choice_list) {
         LRESULT selection = SendMessageW(choice_list, LB_GETCURSEL, 0, 0);
-        if (selection != LB_ERR && static_cast<size_t>(selection) < choice_request->candidates.size()) {
-            choice_request->selected = choice_request->candidates[selection];
-            choice_request->cancelled = false;
-        } else choice_request->cancelled = true;
-    } else choice_request->cancelled = true;
+        if (selection != LB_ERR && static_cast<size_t>(selection) < request->candidates.size()) {
+            request->selected = request->candidates[selection];
+            request->cancelled = false;
+        } else request->cancelled = true;
+    } else request->cancelled = true;
+
     HWND window = choice_window;
-    if (window && IsWindow(window)) DestroyWindow(window);
+    HANDLE finished = request->finished;
+    // Clear GUI ownership before DestroyWindow/SetEvent. The worker can wake
+    // and delete request immediately after SetEvent, so no request member may
+    // be accessed afterwards.
+    choice_request = nullptr;
     choice_window = nullptr;
     choice_list = nullptr;
-    if (choice_request->finished) SetEvent(choice_request->finished);
-    choice_request = nullptr;
+    if (window && IsWindow(window)) DestroyWindow(window);
+    if (finished) SetEvent(finished);
 }
 
 LRESULT App::on_main_command(WPARAM wParam, LPARAM lParam) {

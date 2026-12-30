@@ -1,0 +1,88 @@
+{
+  "coreVersion": "3.0.7",
+  "boardTools": {
+    "esp32": { "compiler": "esp-x32", "compilerVersion": "2302" },
+    "nodemcu-32s": { "compiler": "esp-x32", "compilerVersion": "2302" },
+    "esp32wrover": { "compiler": "esp-x32", "compilerVersion": "2302" },
+    "esp32doit-devkit-v1": { "compiler": "esp-x32", "compilerVersion": "2302" },
+    "esp32s2": { "compiler": "esp-xs2", "compilerVersion": "2302" },
+    "esp32s3": { "compiler": "esp-xs3", "compilerVersion": "2302" },
+    "esp32c3": { "compiler": "esp-rv32", "compilerVersion": "2302" },
+    "esp32c6": { "compiler": "esp-rv32", "compilerVersion": "2302" },
+    "esp32h2": { "compiler": "esp-rv32", "compilerVersion": "2302" }
+  },
+  "commonTools": [
+    { "name": "esp32-arduino-libs", "version": "idf-release_v5.1-632e0c2a" },
+    { "name": "esptool_py", "version": "4.6" },
+    { "name": "mkspiffs", "version": "0.2.3" },
+    { "name": "mklittlefs", "version": "3.0.0-gnu12-dc7f933" }
+  ],
+  "compilerProperties": {
+    "xtensa-esp32-elf-gcc": "esp-x32",
+    "xtensa-esp32s2-elf-gcc": "esp-xs2",
+    "xtensa-esp32s3-elf-gcc": "esp-xs3",
+    "riscv32-esp-elf-gcc": "esp-rv32"
+  },
+  "builtinTools": [
+    {
+      "name": "serial-discovery",
+      "version": "1.5.2",
+      "systems": [
+        {
+          "host": "x86_64-mingw32",
+          "url": "https://github.com/arduino/serial-discovery/releases/download/v1.5.2/serial-discovery_v1.5.2_Windows_64bit.zip",
+          "archiveFileName": "serial-discovery_v1.5.2_Windows_64bit.zip",
+          "size": 2302288,
+          "checksum": "SHA-256:53173e898c3bb1b548e1dd6fae663771c9d0b68c91eee9ea8b75f395048c0511"
+        },
+        {
+          "host": "x86_64-pc-linux-gnu",
+          "url": "https://github.com/arduino/serial-discovery/releases/download/v1.5.2/serial-discovery_v1.5.2_Linux_64bit.tar.gz",
+          "archiveFileName": "serial-discovery_v1.5.2_Linux_64bit.tar.gz",
+          "size": 2163207,
+          "checksum": "SHA-256:7a95d7386c66c0846fe4aa96b601e72783ae64f541eb2f5edb4fc9e69a04b6d3"
+        }
+      ]
+    },
+    {
+      "name": "mdns-discovery",
+      "version": "1.1.0",
+      "systems": [
+        {
+          "host": "x86_64-mingw32",
+          "url": "https://github.com/arduino/mdns-discovery/releases/download/v1.1.0/mdns-discovery_v1.1.0_Windows_64bit.zip",
+          "archiveFileName": "mdns-discovery_v1.1.0_Windows_64bit.zip",
+          "size": 3322320,
+          "checksum": "SHA-256:20a96d21dbc711710a23bc36ec86f906df172f66b0f8d23d9e4f72ebea44a24d"
+        },
+        {
+          "host": "x86_64-pc-linux-gnu",
+          "url": "https://github.com/arduino/mdns-discovery/releases/download/v1.1.0/mdns-discovery_v1.1.0_Linux_64bit.tar.gz",
+          "archiveFileName": "mdns-discovery_v1.1.0_Linux_64bit.tar.gz",
+          "size": 3220729,
+          "checksum": "SHA-256:6966f406e5b6e80d82a388706d6d9d8a63d46035d19d1e6b4fb1ebeaf7fea056"
+        }
+      ]
+    },
+    {
+      "name": "serial-monitor",
+      "version": "0.15.0",
+      "systems": [
+        {
+          "host": "x86_64-mingw32",
+          "url": "https://github.com/arduino/serial-monitor/releases/download/v0.15.0/serial-monitor_v0.15.0_Windows_64bit.zip",
+          "archiveFileName": "serial-monitor_v0.15.0_Windows_64bit.zip",
+          "size": 2564561,
+          "checksum": "SHA-256:005202ade1bcc5fd4b3c721a4b865f8608eef4d58518a82d43c67abfc52cdf4f"
+        },
+        {
+          "host": "x86_64-pc-linux-gnu",
+          "url": "https://github.com/arduino/serial-monitor/releases/download/v0.15.0/serial-monitor_v0.15.0_Linux_64bit.tar.gz",
+          "archiveFileName": "serial-monitor_v0.15.0_Linux_64bit.tar.gz",
+          "size": 2446183,
+          "checksum": "SHA-256:f1bc9680f2cff08688bc4ccbaf5e9be4ce38aa3f10d40a487a7704c04006f19b"
+        }
+      ]
+    }
+  ]
+}
