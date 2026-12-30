@@ -29,6 +29,12 @@ def main() -> None:
     for algorithm in ("SHA256", "Get-FileHash", "ConfirmLargeDownload"):
         assert algorithm in build
     assert "core', 'install', 'esp32:esp32" in build
+    assert "$user = Join-Path $data 'user'" in build
+
+    gui = (ROOT / "src/gui.cpp").read_text(encoding="utf-8")
+    assert 'settings.data_dir = application_directory / L"arduino15"' in gui
+    assert 'config_file_(application_directory_ / "arduino-cli.yaml")' in arduino
+    assert 'data_directory / L"user"' in arduino
 
     nsis = (ROOT / "installer/ESP32Studio.nsi").read_text(encoding="utf-8")
     assert "RequestExecutionLevel user" in nsis
@@ -38,6 +44,7 @@ def main() -> None:
     assert ".ESP32Studio-install" in nsis
     assert "Section \"Uninstall\"" in nsis
     assert 'RMDir /r "$INSTDIR"' not in nsis
+    assert 'SetOutPath "$INSTDIR\\arduino15"' in nsis
 
     # Verify the pinned hashes against the artifacts used for this build when
     # the optional tools directory is present. They are intentionally ignored

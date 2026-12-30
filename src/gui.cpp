@@ -411,7 +411,7 @@ bool App::on_create() {
     root_directory = local_app_data() / L"ESP32Studio";
     settings_file = root_directory / L"settings.json";
     log_file = root_directory / L"Logs" / L"esp32studio.log";
-    settings.data_dir = root_directory / L"arduino15";
+    settings.data_dir = application_directory / L"arduino15";
     settings.sketchbook_dir = root_directory / L"sketchbook";
     settings.additional_urls = widen(arduino::kEsp32Index);
     std::error_code initial_directory_error;
@@ -441,7 +441,16 @@ bool App::on_create() {
         }
     }
 
-    if (settings.data_dir.empty()) settings.data_dir = root_directory / L"arduino15";
+    // Settings written by earlier versions used the per-user arduino15 path.
+    // Move only that known default to the program directory; custom paths are
+    // preserved. The old cache is not deleted during this change.
+    const Path legacy_data_dir = root_directory / L"arduino15";
+    const Path program_data_dir = application_directory / L"arduino15";
+    if (settings.data_dir == legacy_data_dir && program_data_dir != legacy_data_dir) {
+        settings.data_dir = program_data_dir;
+        log("Рабочие каталоги CLI перенесены в папку программы: " + narrow(program_data_dir.wstring()));
+    }
+    if (settings.data_dir.empty()) settings.data_dir = program_data_dir;
     if (settings.sketchbook_dir.empty()) settings.sketchbook_dir = root_directory / L"sketchbook";
     std::error_code ec;
     std::filesystem::create_directories(root_directory, ec);
@@ -703,7 +712,9 @@ unsigned long long App::directory_size(const Path& path) const {
 }
 
 void App::refresh_cache_size() {
-    unsigned long long bytes = directory_size(Path(settings.data_dir)) + directory_size(Path(settings.sketchbook_dir) / L"libraries");
+    // CLI libraries now live below data_dir/user/libraries. Sketches in
+    // sketchbook_dir are user data and are not included in the CLI cache size.
+    unsigned long long bytes = directory_size(Path(settings.data_dir));
     double mib = static_cast<double>(bytes) / (1024.0 * 1024.0);
     std::wstring text = L"Кэш: " + std::to_wstring(static_cast<unsigned long long>(mib)) + L" MiB";
     if (settings_window) {

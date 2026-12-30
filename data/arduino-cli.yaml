@@ -1,12 +1,14 @@
-# Template. ESP32Studio writes a per-user copy with absolute paths at startup.
+# Template only. ESP32Studio writes an absolute per-user configuration to
+# arduino-cli.yaml in the selected program directory at startup.
 board_manager:
   additional_urls:
     - 'https://espressif.github.io/arduino-esp32/package_esp32_index.json'
   enable_unsafe_install: false
 directories:
-  data: '%LOCALAPPDATA%\ESP32Studio\arduino15'
-  downloads: '%LOCALAPPDATA%\ESP32Studio\staging'
-  user: '%LOCALAPPDATA%\ESP32Studio\sketchbook'
+  data: 'arduino15'
+  downloads: 'staging'
+  # CLI libraries are separate from ESP32 Studio's user sketchbook.
+  user: 'arduino15/user'
 library:
   enable_unsafe_install: false
 logging:

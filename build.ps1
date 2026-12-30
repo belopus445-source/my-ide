@@ -152,7 +152,9 @@ function Build-OfflinePayload([string]$CliExecutable) {
     Write-Host 'WARNING: Offline mode downloads the complete ESP32 core and toolchains. This can take several GiB.'
     New-Directory $OfflineDir
     $data = Join-Path $OfflineDir 'arduino15'
-    $user = Join-Path $OfflineDir 'sketchbook'
+    # Arduino CLI libraries live below data/user, alongside the core and
+    # indexes. ESP32 Studio sketches remain in the separate user sketchbook.
+    $user = Join-Path $data 'user'
     $downloads = Join-Path $OfflineDir 'staging'
     New-Directory $data; New-Directory $user; New-Directory $downloads
     $config = Join-Path $OfflineDir 'arduino-cli.yaml'

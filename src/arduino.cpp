@@ -121,10 +121,10 @@ Arduino::Arduino(std::filesystem::path application_directory, Settings settings,
     : application_directory_(std::move(application_directory)), settings_(std::move(settings)),
       log_(std::move(log)), cancelled_(std::move(cancelled)), choose_(std::move(choose)),
       executable_(application_directory_ / "arduino-cli.exe"),
-      config_file_(application_directory_.parent_path() / "arduino-cli.yaml") {
-    // The config lives in the per-user data root, not in Program Files or the
-    // installation directory (which may be read-only after an update).
-    config_file_ = path_from_utf8(Arduino::narrow(settings_.data_dir)).parent_path() / "arduino-cli.yaml";
+      config_file_(application_directory_ / "arduino-cli.yaml") {
+    // Keep the CLI executable and its configuration together in the selected
+    // application directory. The data/user directories are derived from
+    // settings_.data_dir in write_config().
 }
 
 void Arduino::log(const std::string& text, bool error) const {
@@ -165,8 +165,12 @@ std::vector<std::wstring> Arduino::base_arguments() const {
 
 bool Arduino::write_config(std::string* error) {
     if (error) error->clear();
+    const std::filesystem::path data_directory = path_from_utf8(Arduino::narrow(settings_.data_dir));
+    const std::filesystem::path cli_user_directory = data_directory / L"user";
+    const std::filesystem::path downloads_directory = data_directory.parent_path() / L"staging";
     std::error_code ec;
-    std::filesystem::create_directories(path_from_utf8(Arduino::narrow(settings_.data_dir)), ec);
+    std::filesystem::create_directories(data_directory, ec);
+    std::filesystem::create_directories(cli_user_directory, ec);
     std::filesystem::create_directories(path_from_utf8(Arduino::narrow(settings_.sketchbook_dir)), ec);
     std::filesystem::create_directories(config_file_.parent_path(), ec);
     if (ec) {
@@ -185,8 +189,11 @@ bool Arduino::write_config(std::string* error) {
     yaml << "  enable_unsafe_install: false\n";
     yaml << "directories:\n"
          << "  data: " << yaml_quote(settings_.data_dir) << "\n"
-         << "  downloads: " << yaml_quote(path_from_utf8(Arduino::narrow(settings_.data_dir)).parent_path().wstring() + L"\\staging") << "\n"
-         << "  user: " << yaml_quote(settings_.sketchbook_dir) << "\n"
+         << "  downloads: " << yaml_quote(downloads_directory.wstring()) << "\n"
+         // Libraries belong to the CLI, not to the user's sketch folder.
+         // Keeping them below data_dir puts them in the program directory by
+         // default while sketches remain in settings_.sketchbook_dir.
+         << "  user: " << yaml_quote(cli_user_directory.wstring()) << "\n"
          << "library:\n  enable_unsafe_install: false\n"
          << "logging:\n  level: " << (settings_.verbose ? "debug" : "info") << "\n"
          << "locale: 'ru'\n";

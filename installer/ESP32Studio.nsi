@@ -117,15 +117,16 @@ SectionEnd
 !ifdef OFFLINE_PAYLOAD
 Section "Offline ESP32 payload" SEC_OFFLINE
     SectionIn RO
-    # Offline builds contain a pre-populated arduino15 directory. Copy it only
+    # Offline builds contain a pre-populated arduino15 directory, including
+    # data/user/libraries. Copy it into the selected program directory only
     # when no core is present, so a reinstall does not overwrite user cores.
-    IfFileExists "$LOCALAPPDATA\ESP32Studio\arduino15\packages\esp32" offline_core_exists
-    SetOutPath "$LOCALAPPDATA\ESP32Studio\arduino15"
+    IfFileExists "$INSTDIR\arduino15\packages\esp32" offline_core_exists
+    SetOutPath "$INSTDIR\arduino15"
     File /r "..\build\offline\arduino15\*"
   offline_core_exists:
-    IfFileExists "$LOCALAPPDATA\ESP32Studio\sketchbook\libraries" offline_libraries_exist
-    SetOutPath "$LOCALAPPDATA\ESP32Studio\sketchbook\libraries"
-    File /r "..\build\offline\sketchbook\libraries\*"
+    IfFileExists "$INSTDIR\arduino15\user\libraries" offline_libraries_exist
+    SetOutPath "$INSTDIR\arduino15\user"
+    File /r "..\build\offline\arduino15\user\*"
   offline_libraries_exist:
 SectionEnd
 !endif
@@ -160,6 +161,7 @@ Section "Uninstall"
     ; for the root preserves any unrelated files the user added later.
     Delete "$INSTDIR\ESP32Studio.exe"
     Delete "$INSTDIR\arduino-cli.exe"
+    Delete "$INSTDIR\arduino-cli.yaml"
     Delete "$INSTDIR\LICENSE"
     Delete "$INSTDIR\README.md"
     Delete "$INSTDIR\THIRD_PARTY_NOTICES.md"
@@ -201,10 +203,15 @@ Section "Uninstall"
     # removed only after an explicit question.
     MessageBox MB_YESNO "Удалить кэш Arduino CLI, журнал и настройки ESP32 Studio? Скетчи останутся." \
         IDNO uninstall_cache_preserved
+    ; New versions keep CLI data and libraries in the selected program folder.
+    RMDir /r "$INSTDIR\arduino15"
+    RMDir /r "$INSTDIR\staging"
+    ; Also clean up caches created by earlier versions.
     RMDir /r "$LOCALAPPDATA\ESP32Studio\arduino15"
     RMDir /r "$LOCALAPPDATA\ESP32Studio\staging"
     RMDir /r "$LOCALAPPDATA\ESP32Studio\Logs"
     Delete "$LOCALAPPDATA\ESP32Studio\settings.json"
   uninstall_cache_preserved:
     RMDir "$LOCALAPPDATA\ESP32Studio"
+    RMDir "$INSTDIR"
 SectionEnd
