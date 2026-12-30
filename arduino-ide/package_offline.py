@@ -259,8 +259,8 @@ def build_archive(
                 f"Expected one official arduino-cli.exe in package, found {len(cli_matches)}"
             )
         (package / "data").mkdir(parents=True, exist_ok=True)
-        (package / "data" / "arduino-cli-path.txt").write_text(
-            cli_matches[0].relative_to(package).as_posix() + "\n", encoding="utf-8"
+        (package / "data" / "arduino-cli-path.txt").write_bytes(
+            (cli_matches[0].relative_to(package).as_posix() + "\n").encode("utf-8")
         )
         inject_portable_bootstrap(package, bootstrap)
         shutil.copy2(launcher, package / "Start-ArduinoIDE.exe")
