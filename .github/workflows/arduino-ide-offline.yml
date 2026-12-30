@@ -30,15 +30,16 @@ jobs:
 
       - name: Download and verify official Arduino IDE ZIP
         shell: powershell
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
           $directory = Join-Path $env:RUNNER_TEMP 'arduino-ide-offline'
           New-Item -ItemType Directory -Path $directory -Force | Out-Null
-          & gh release download 'с' --repo $env:GITHUB_REPOSITORY --pattern 'arduino-ide_2.3.11_Windows_64bit.zip' --dir $directory
-          if ($LASTEXITCODE -ne 0) { throw "GitHub release download failed with exit code $LASTEXITCODE." }
           $archive = Join-Path $directory 'arduino-ide_2.3.11_Windows_64bit.zip'
+          $url = 'https://github.com/belopus445-source/my-ide/releases/download/%D1%81/arduino-ide_2.3.11_Windows_64bit.zip'
+          Write-Output "Downloading official Arduino IDE ZIP..."
+          & curl.exe -L --fail --retry 3 --retry-delay 5 --connect-timeout 30 --max-time 1200 -o $archive $url
+          if ($LASTEXITCODE -ne 0) { throw "Official ZIP download failed with curl exit code $LASTEXITCODE." }
+          if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) { throw 'Downloaded official ZIP is missing.' }
           $expected = 'c52f6bb6ae8ca511875d28b76d552c835a2f8c4dc0ef823614e0a107021a0544'
           $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actual -ne $expected) { throw "Official ZIP SHA-256 mismatch: $actual" }
