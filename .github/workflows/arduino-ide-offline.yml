@@ -142,7 +142,7 @@ jobs:
           $portableHome = Join-Path $data 'home'
           $configDirectory = Join-Path $portableHome '.arduinoIDE'
           $config = Join-Path $configDirectory 'arduino-cli.yaml'
-          New-Item -ItemType Directory -Force -Path $configDirectory, (Join-Path $data 'Sketchbook'), (Join-Path $data 'Arduino15') | Out-Null
+          New-Item -ItemType Directory -Force -Path $configDirectory, (Join-Path $data 'Sketchbook'), (Join-Path $data 'Arduino15'), (Join-Path $data 'AppData/Roaming'), (Join-Path $data 'AppData/Local'), (Join-Path $data 'Temp') | Out-Null
           $source = Join-Path $env:RUNNER_TEMP 'arduino-ide-offline/arduino-ide_2.3.11_Windows_64bit.zip'
           Expand-Archive -LiteralPath $source -DestinationPath $directory -Force
           $ideExecutable = Get-ChildItem -LiteralPath $directory -Recurse -Filter 'Arduino IDE.exe' -File | Select-Object -First 1
