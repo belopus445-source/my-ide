@@ -162,9 +162,13 @@ jobs:
             additional_urls:
               - https://example.invalid/package_index.json
           "@ | Set-Content -LiteralPath $config -Encoding ascii
+          $portableDrive = [IO.Path]::GetPathRoot($portableHome).TrimEnd([char[]]@('\'))
+          $portableHomeTail = $portableHome.Substring($portableDrive.Length)
           $environment = @{
             HOME = $portableHome
             USERPROFILE = $portableHome
+            'HOMEDRIVE' = $portableDrive
+            'HOMEPATH' = $portableHomeTail
             APPDATA = Join-Path $data 'AppData/Roaming'
             LOCALAPPDATA = Join-Path $data 'AppData/Local'
             TEMP = Join-Path $data 'Temp'

@@ -266,12 +266,16 @@ int run() {
     // to arduino-cli with --config-file. Redirecting only directories.* is not
     // sufficient: the configuration file itself would still be written to the
     // real user profile. These variables are inherited by Electron and backend.
-    const fs::path home_root = home.root_directory() / home.relative_path();
+    const std::wstring home_drive = home.root_name().wstring();
+    const std::wstring home_path = home.wstring();
+    // Windows expects HOMEPATH to be root-relative (for example \\Users\\alice),
+    // not another absolute path including the drive letter.
+    const std::wstring home_path_tail = home_path.substr(home_drive.size());
     const std::pair<const wchar_t*, std::wstring> environment[] = {
         {L"HOME", home.wstring()},
         {L"USERPROFILE", home.wstring()},
-        {L"HOMEDRIVE", home.root_name().wstring()},
-        {L"HOMEPATH", home_root.wstring()},
+        {L"HOMEDRIVE", home_drive},
+        {L"HOMEPATH", home_path_tail},
         {L"APPDATA", roaming.wstring()},
         {L"LOCALAPPDATA", local.wstring()},
         {L"TEMP", temp.wstring()},

@@ -61,6 +61,7 @@ def main() -> None:
     assert "normalize_cli_config" in launcher
     assert 'L"config", L"set"' in launcher
     assert "ARDUINO_IDE_PORTABLE_CONFIG_READY" in launcher
+    assert "home_path_tail" in launcher
     assert 'sketchbook / L"libraries"' in launcher
     assert 'arduino_data / L"libraries"' in launcher
 
