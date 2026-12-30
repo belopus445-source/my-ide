@@ -162,17 +162,10 @@ jobs:
             additional_urls:
               - https://example.invalid/package_index.json
           "@ | Set-Content -LiteralPath $config -Encoding ascii
-          $portableDrive = [IO.Path]::GetPathRoot($portableHome).TrimEnd([char[]]@('\'))
-          $portableHomeTail = $portableHome.Substring($portableDrive.Length)
+          # Do not alter the Windows user profile in this CLI-only test. The
+          # explicit config and directories.* values are the behavior under test;
+          # profile redirection is exercised by the packaged launcher smoke test.
           $environment = @{
-            HOME = $portableHome
-            USERPROFILE = $portableHome
-            'HOMEDRIVE' = $portableDrive
-            'HOMEPATH' = $portableHomeTail
-            APPDATA = Join-Path $data 'AppData/Roaming'
-            LOCALAPPDATA = Join-Path $data 'AppData/Local'
-            TEMP = Join-Path $data 'Temp'
-            TMP = Join-Path $data 'Temp'
             ARDUINO_CONFIG_FILE = $config
             ARDUINO_DIRECTORIES_DATA = Join-Path $data 'Arduino15'
             ARDUINO_DIRECTORIES_DOWNLOADS = Join-Path $data 'Arduino15/staging'
