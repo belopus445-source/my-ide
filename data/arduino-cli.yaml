@@ -1,0 +1,14 @@
+# Template. ESP32Studio writes a per-user copy with absolute paths at startup.
+board_manager:
+  additional_urls:
+    - 'https://espressif.github.io/arduino-esp32/package_esp32_index.json'
+  enable_unsafe_install: false
+directories:
+  data: '%LOCALAPPDATA%\ESP32Studio\arduino15'
+  downloads: '%LOCALAPPDATA%\ESP32Studio\staging'
+  user: '%LOCALAPPDATA%\ESP32Studio\sketchbook'
+library:
+  enable_unsafe_install: false
+logging:
+  level: info
+locale: ru

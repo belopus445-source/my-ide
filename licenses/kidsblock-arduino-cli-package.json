@@ -1,0 +1,33 @@
+{
+  "name": "kidsblock-arduino-cli",
+  "version": "1.4.1",
+  "description": "arduino-cli binaries for KidsBlock - prebuilt for Windows, macOS and Linux",
+  "main": "index.js",
+  "keywords": [
+    "arduino",
+    "arduino-cli",
+    "kidsblock",
+    "embedded",
+    "iot"
+  ],
+  "author": "keyestudio",
+  "license": "AGPL-3.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kidsblock/kidsblock-tools.git"
+  },
+  "os": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "cpu": [
+    "x64",
+    "arm64"
+  ],
+  "files": [
+    "bin/",
+    "index.js",
+    "README.md"
+  ]
+}

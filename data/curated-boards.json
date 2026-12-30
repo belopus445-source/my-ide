@@ -1,0 +1,16 @@
+{
+  "core": "esp32:esp32",
+  "packageIndex": "https://espressif.github.io/arduino-esp32/package_esp32_index.json",
+  "boards": [
+    { "fqbn": "esp32:esp32:esp32", "nameRu": "ESP32 Dev Module (основная)" },
+    { "fqbn": "esp32:esp32:esp32s3", "nameRu": "ESP32-S3 DevKit / Dev Module" },
+    { "fqbn": "esp32:esp32:esp32c3", "nameRu": "ESP32-C3 Dev Module" },
+    { "fqbn": "esp32:esp32:esp32c6", "nameRu": "ESP32-C6 Dev Module" },
+    { "fqbn": "esp32:esp32:esp32h2", "nameRu": "ESP32-H2 Dev Module" },
+    { "fqbn": "esp32:esp32:nodemcu-32s", "nameRu": "NodeMCU-32S" },
+    { "fqbn": "esp32:esp32:esp32wrover", "nameRu": "ESP32 WROVER" },
+    { "fqbn": "esp32:esp32:esp32doit-devkit-v1", "nameRu": "DOIT ESP32 DevKit v1" },
+    { "fqbn": "esp32:esp32:esp32s2", "nameRu": "ESP32-S2" }
+  ],
+  "note": "Мастер устанавливает только ядро ESP32. Монолитный пакет может содержать несколько toolchain; приложение не удаляет их вручную, чтобы не сломать другие ESP32-платы."
+}

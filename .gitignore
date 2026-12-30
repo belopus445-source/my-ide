@@ -1,0 +1,29 @@
+# Generated applications and installers
+build/
+ESP32Studio-Setup.exe
+*.obj
+*.o
+*.res
+
+# Downloaded build tools and npm/PyPI caches
+tools/
+.vs/
+.idea/
+.vscode/
+
+# Arduino CLI user data and local test output
+.arduino15/
+.esp32studio-build/
+*.log
+settings.json
+
+# Python/tooling caches
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Editor/OS files
+.DS_Store
+Thumbs.db
