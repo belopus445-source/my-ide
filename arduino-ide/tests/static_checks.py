@@ -78,6 +78,18 @@ def main() -> None:
     assert '"src-gen"' in packager and '"lib"' in packager
     assert "electron-main.js" in packager and "main.js" in packager
     assert "arduino-cli-path.txt" in packager
+    assert "copy_runtime_data" in packager
+    assert "--runtime-data" in packager
+    assert "REQUIRED_BUILTIN_TOOLS" in packager
+    prepare = read("prepare_offline_data.py")
+    assert "core" in prepare and "update-index" in prepare
+    assert "lib" in prepare and "update-index" in prepare
+    assert "validate_runtime_data" in prepare
+    windows_cli_test = (HERE / "tests" / "test_windows_cli.py").read_text(encoding="utf-8")
+    assert "subprocess.run" in windows_cli_test
+    assert "lib" in windows_cli_test and "install" in windows_cli_test
+    assert "--zip-path" in windows_cli_test
+    assert "profile_snapshot" in windows_cli_test
     installer = read("Install-ArduinoIDE.ps1")
     assert "Inject-PortableBootstrap" in installer
     assert "arduino-cli-path.txt" in installer

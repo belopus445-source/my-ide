@@ -30,17 +30,23 @@ in this Linux sandbox, so strict containment is not claimed as verified yet.
 `.github/workflows/arduino-ide-offline.yml` builds a self-contained Windows x64
 ZIP on a GitHub runner. It downloads the official release ZIP from the `с`
 release in this repository, verifies its size and SHA-256, builds the launcher,
-runs the packager and Node bootstrap tests, exercises the bundled Arduino CLI
-on Windows (including local library installs into both portable library
-folders), smoke-tests the packaged launcher, and only then uploads both an
-Actions artifact and a release asset named
+prepares official CLI indexes and built-in Windows tools in a separate build-time
+staging directory, runs the packager and Node bootstrap tests, exercises the
+bundled Arduino CLI on Windows from the actual packaged ZIP (including local
+library installs into both portable library folders), smoke-tests the packaged
+launcher, and only then uploads both an Actions artifact and a release asset named
 `ArduinoIDE-Portable-2.3.11-Windows-x64.zip`.
 
 The workflow can also be started manually with **Actions → Arduino IDE offline
-portable → Run workflow**. The resulting archive contains the Arduino IDE
-program and `Start-ArduinoIDE.exe`, but **not ESP32 cores, toolchains or
-libraries**. Installing those packages may still require internet access; see
+portable → Run workflow**. Network access is used only while building: the
+official release, Zig, CLI indexes and built-in tools are fetched into a separate
+staging area. The resulting archive contains the Arduino IDE program,
+`Start-ArduinoIDE.exe`, official indexes and built-in Windows discovery/monitor
+tools, but **not ESP32 cores, toolchains or user libraries**. Installing those
+additional packages may still require internet access; see
 `ArduinoIDE-Portable-OFFLINE-README.txt` for the offline layout and limitation.
+The online installer remains a separate path and does not use this offline
+runtime-data staging directory.
 
 The launcher normalizes the managed paths in `data/home/.arduinoIDE/arduino-cli.yaml`
 on every start with the bundled official `arduino-cli config set`. This is

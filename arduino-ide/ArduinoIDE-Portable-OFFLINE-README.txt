@@ -3,9 +3,12 @@ Arduino IDE 2.3.11 Portable — OFFLINE Windows x64 archive
 
 Содержимое
 ----------
-Архив содержит официальные бинарные файлы Arduino IDE 2.3.11 и launcher
-Start-ArduinoIDE.exe. Online installer, Download-ArduinoIDE.ps1 и другие
-скрипты сетевой установки в архив не включены.
+Архив содержит официальные бинарные файлы Arduino IDE 2.3.11, launcher
+Start-ArduinoIDE.exe, официальные package/library indexes и installed Windows
+built-in tools (serial-discovery, mdns-discovery и serial-monitor). Online
+installer, Download-ArduinoIDE.ps1 и другие скрипты сетевой установки в архив
+не включены. Indexes и built-in tools добавляются на этапе сборки; при
+запуске этого ZIP они не нужно скачивать.
 
 Установка без интернета
 -----------------------
@@ -45,10 +48,13 @@ Start-ArduinoIDE.exe. Online installer, Download-ArduinoIDE.ps1 и другие
 
 Важно про офлайн-компиляцию
 ---------------------------
-Этот архив содержит саму Arduino IDE, но НЕ содержит ESP32 cores, toolchains
-и библиотеки. При установке ядер или библиотек Arduino IDE может обращаться
-к интернету. Для полностью офлайн-компиляции их нужно добавить заранее в
-data\Arduino15 и data\Sketchbook либо использовать отдельный офлайн-пакет.
+Этот архив содержит саму Arduino IDE, официальные indexes и built-in tools,
+но НЕ содержит ESP32 cores, toolchains и пользовательские библиотеки. При
+установке дополнительных ядер или загрузке библиотек из Library Manager
+Arduino IDE может обращаться к интернету. Для полностью офлайн-компиляции их
+нужно добавить заранее в data\Arduino15 и data\Sketchbook либо использовать
+отдельный офлайн-пакет. Локальный ZIP library install через bundled CLI
+размещается в data\Sketchbook\libraries без загрузки indexes или built-in tools.
 
 Безопасность и проверка
 -----------------------

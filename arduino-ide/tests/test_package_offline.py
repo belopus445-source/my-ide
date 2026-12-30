@@ -44,6 +44,32 @@ class OfflinePackagerTests(unittest.TestCase):
                 "wrapper/lib/backend/electron-main.js",
                 b"'use strict';\n// official webpack Electron bundle fixture\n",
             )
+        self.runtime_data = self.root / "runtime" / "Arduino15"
+        self.runtime_data.mkdir(parents=True)
+        (self.runtime_data / "package_index.json").write_text(
+            '{"packages":[{"name":"builtin","tools":['
+            + ",".join(
+                '{"name":"' + tool + '"}' for tool in (
+                    "serial-discovery", "mdns-discovery", "serial-monitor"
+                )
+            )
+            + ']}]}',
+            encoding="utf-8",
+        )
+        (self.runtime_data / "library_index.json").write_text(
+            '{"libraries":[]}', encoding="utf-8"
+        )
+        for tool in ("serial-discovery", "mdns-discovery", "serial-monitor"):
+            tool_directory = (
+                self.runtime_data / "packages" / "builtin" / "tools" / tool / "1.0.0"
+            )
+            tool_directory.mkdir(parents=True)
+            (tool_directory / f"{tool}.exe").write_bytes(f"{tool} fixture".encode())
+        (self.runtime_data / "inventory.yaml").write_text(
+            "installation:\\n  secret: must-not-be-packaged\\n", encoding="utf-8"
+        )
+        (self.runtime_data / "staging").mkdir()
+        (self.runtime_data / "staging" / "temporary.zip").write_bytes(b"temporary")
         self.launcher = self.root / "Start-ArduinoIDE.exe"
         self.launcher.write_bytes(b"launcher fixture")
         self.readme = HERE / "ArduinoIDE-Portable-OFFLINE-README.txt"
@@ -63,6 +89,7 @@ class OfflinePackagerTests(unittest.TestCase):
                 "--launcher", str(self.launcher),
                 "--readme", str(self.readme),
                 "--license", str(self.license),
+                "--runtime-data", str(self.runtime_data),
                 "--output", str(self.output),
                 "--expected-sha256", expected_hash,
                 "--expected-size", str(archive.stat().st_size),
@@ -81,6 +108,17 @@ class OfflinePackagerTests(unittest.TestCase):
             self.assertIn("Arduino IDE Portable/data/home/.arduinoIDE/", names)
             self.assertIn("Arduino IDE Portable/data/Sketchbook/libraries/", names)
             self.assertIn("Arduino IDE Portable/data/Sketchbook/hardware/", names)
+            self.assertIn("Arduino IDE Portable/data/Arduino15/package_index.json", names)
+            self.assertIn("Arduino IDE Portable/data/Arduino15/library_index.json", names)
+            self.assertIn(
+                "Arduino IDE Portable/data/Arduino15/packages/builtin/tools/"
+                "serial-discovery/1.0.0/serial-discovery.exe",
+                names,
+            )
+            self.assertNotIn("Arduino IDE Portable/data/Arduino15/inventory.yaml", names)
+            self.assertNotIn(
+                "Arduino IDE Portable/data/Arduino15/staging/temporary.zip", names
+            )
             self.assertIn("Arduino IDE Portable/ArduinoIDE-LICENSE.txt", names)
             # The fixture places the Electron entry at the package root, so the
             # bootstrap is copied beside it rather than under resources/.
@@ -106,6 +144,17 @@ class OfflinePackagerTests(unittest.TestCase):
     def test_rejects_wrong_hash(self) -> None:
         result = self.run_packager(expected_hash="0" * 64)
         self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.output.exists())
+
+    def test_rejects_incomplete_builtin_tools(self) -> None:
+        executable = (
+            self.runtime_data / "packages" / "builtin" / "tools"
+            / "serial-discovery" / "1.0.0" / "serial-discovery.exe"
+        )
+        executable.unlink()
+        result = self.run_packager()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("serial-discovery", result.stdout + result.stderr)
         self.assertFalse(self.output.exists())
 
     def test_rejects_path_traversal(self) -> None:

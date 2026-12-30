@@ -2,7 +2,8 @@
 """Build a self-contained Arduino IDE portable ZIP from an official release ZIP.
 
 The script performs no network access. The caller must provide the official
-Windows archive and the already compiled Windows x64 launcher.
+Windows archive, the already compiled Windows x64 launcher, and a prepared
+Arduino15 directory containing official indexes and installed builtin tools.
 """
 from __future__ import annotations
 
@@ -42,6 +43,13 @@ DATA_DIRECTORIES = (
     "data/AppData/Roaming",
     "data/AppData/Local",
 )
+RUNTIME_INDEX_FILES = (
+    "package_index.json",
+    "package_index.json.sig",
+    "library_index.json",
+    "library_index.json.sig",
+)
+REQUIRED_BUILTIN_TOOLS = ("serial-discovery", "mdns-discovery", "serial-monitor")
 
 
 def sha256(path: Path) -> str:
@@ -117,6 +125,72 @@ def _one_file(root: Path, predicate, description: str) -> Path:
     if len(matches) != 1:
         raise ValueError(f"Expected exactly one {description}, found {len(matches)}")
     return matches[0]
+
+
+def copy_runtime_data(runtime_data: Path, package: Path) -> None:
+    """Copy the offline CLI indexes and installed built-in tools.
+
+    The preparation step runs the official CLI once with network access. Only
+    this small, explicit subset is allowed into the deliverable: inventory.yaml
+    contains a per-installation secret, while staging and downloads can contain
+    absolute build-machine paths and large temporary archives.
+    """
+    if not runtime_data.is_dir():
+        raise ValueError(f"Offline CLI runtime data is missing: {runtime_data}")
+    for path in runtime_data.rglob("*"):
+        if path.is_symlink():
+            raise ValueError(f"Symlink in offline CLI runtime data: {path}")
+
+    for name in ("package_index.json", "library_index.json"):
+        if not (runtime_data / name).is_file():
+            raise ValueError(f"Offline CLI runtime data is missing {name}")
+    try:
+        package_index = json.loads((runtime_data / "package_index.json").read_text(encoding="utf-8"))
+        library_index = json.loads((runtime_data / "library_index.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"Invalid offline CLI index: {error}") from error
+    if not isinstance(package_index, dict) or not isinstance(package_index.get("packages"), list):
+        raise ValueError("Offline package index has an invalid packages list")
+    if not isinstance(library_index, dict) or not isinstance(library_index.get("libraries"), list):
+        raise ValueError("Offline library index has an invalid libraries list")
+    builtin = next(
+        (item for item in package_index.get("packages", [])
+         if isinstance(item, dict) and item.get("name") == "builtin"),
+        None,
+    )
+    if builtin is None:
+        raise ValueError("Offline package index has no builtin package")
+    indexed_tools = {
+        item.get("name") for item in builtin.get("tools", [])
+        if isinstance(item, dict)
+    }
+    missing_index_entries = set(REQUIRED_BUILTIN_TOOLS) - indexed_tools
+    if missing_index_entries:
+        raise ValueError(
+            "Offline package index is missing builtin tools: "
+            + ", ".join(sorted(missing_index_entries))
+        )
+
+    tools_root = runtime_data / "packages" / "builtin" / "tools"
+    if not tools_root.is_dir():
+        raise ValueError(f"Offline built-in tools are missing: {tools_root}")
+    for tool in REQUIRED_BUILTIN_TOOLS:
+        tool_root = tools_root / tool
+        executables = [
+            path for path in tool_root.rglob(f"{tool}.exe")
+            if path.is_file()
+        ] if tool_root.is_dir() else []
+        if not executables:
+            raise ValueError(f"Offline Windows executable is missing for builtin:{tool}")
+
+    destination = package / "data" / "Arduino15"
+    destination.mkdir(parents=True, exist_ok=True)
+    for name in RUNTIME_INDEX_FILES:
+        source = runtime_data / name
+        if source.is_file():
+            shutil.copy2(source, destination / name)
+    shutil.copytree(tools_root, destination / "packages" / "builtin" / "tools",
+                    dirs_exist_ok=True)
 
 
 def _require_path(entry: Path, bootstrap: Path) -> str:
@@ -230,9 +304,12 @@ def build_archive(
     expected_sha256: str,
     expected_size: int,
     bootstrap: Path | None = None,
+    runtime_data: Path | None = None,
 ) -> None:
     if bootstrap is None:
         bootstrap = Path(__file__).with_name("portable-bootstrap.js")
+    if runtime_data is None:
+        raise ValueError("Offline CLI runtime data is required for a self-contained archive")
     if not official_zip.is_file() or not launcher.is_file():
         raise ValueError("Official ZIP and launcher must both be files")
     if official_zip.stat().st_size != expected_size:
@@ -262,6 +339,7 @@ def build_archive(
         (package / "data" / "arduino-cli-path.txt").write_bytes(
             (cli_matches[0].relative_to(package).as_posix() + "\n").encode("utf-8")
         )
+        copy_runtime_data(runtime_data, package)
         inject_portable_bootstrap(package, bootstrap)
         shutil.copy2(launcher, package / "Start-ArduinoIDE.exe")
         shutil.copy2(readme, package / "ArduinoIDE-Portable-README.txt")
@@ -292,7 +370,18 @@ def build_archive(
             f"{PACKAGE_FOLDER}/ArduinoIDE-Portable-README.txt",
             f"{PACKAGE_FOLDER}/ArduinoIDE-LICENSE.txt",
             f"{PACKAGE_FOLDER}/data/arduino-cli-path.txt",
+            f"{PACKAGE_FOLDER}/data/Arduino15/package_index.json",
+            f"{PACKAGE_FOLDER}/data/Arduino15/library_index.json",
         }
+        for tool in REQUIRED_BUILTIN_TOOLS:
+            prefix = (
+                f"{PACKAGE_FOLDER}/data/Arduino15/packages/builtin/tools/{tool}/"
+            )
+            if not any(
+                name.startswith(prefix) and name.casefold().endswith(f"/{tool}.exe".casefold())
+                for name in names
+            ):
+                raise ValueError(f"Offline archive is missing builtin:{tool} Windows executable")
         bootstrap_entries = [
             name for name in names if name.endswith("/portable-bootstrap.js")
         ]
@@ -322,13 +411,15 @@ def main() -> None:
     parser.add_argument("--license", required=True, type=Path)
     parser.add_argument("--bootstrap", type=Path,
                         default=Path(__file__).with_name("portable-bootstrap.js"))
+    parser.add_argument("--runtime-data", required=True, type=Path,
+                        help="Prepared Arduino15 directory containing official indexes and builtin tools")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--expected-sha256", default=OFFICIAL_SHA256)
     parser.add_argument("--expected-size", type=int, default=OFFICIAL_SIZE)
     args = parser.parse_args()
     build_archive(
         args.archive, args.launcher, args.readme, args.license, args.output,
-        args.expected_sha256, args.expected_size, args.bootstrap,
+        args.expected_sha256, args.expected_size, args.bootstrap, args.runtime_data,
     )
 
 
