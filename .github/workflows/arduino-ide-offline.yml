@@ -132,7 +132,8 @@ jobs:
           if-no-files-found: error
 
       - name: Publish offline archive to release
-        shell: powershell
+        # PowerShell 7 preserves the Cyrillic release tag when invoking gh.exe.
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
