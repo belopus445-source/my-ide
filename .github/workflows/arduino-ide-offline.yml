@@ -218,8 +218,16 @@ jobs:
           Copy-Item -LiteralPath $library -Destination $zipRoot -Recurse
           $zip = Join-Path $directory 'PortableTestLib.zip'
           [IO.Compression.ZipFile]::CreateFromDirectory($zipRoot, $zip)
-          & $cli lib install --zip-path (Join-Path $directory 'PortableTestLib.zip') --config-file $config
-          if ($LASTEXITCODE -ne 0) { throw "arduino-cli library install failed with exit code $LASTEXITCODE." }
+          '{"libraries":[]}' | Set-Content -LiteralPath (Join-Path $data 'Arduino15/library_index.json') -Encoding ascii
+          '{"packages":[]}' | Set-Content -LiteralPath (Join-Path $data 'Arduino15/package_index.json') -Encoding ascii
+          $installOutput = @(& $cli lib install --zip-path (Join-Path $directory 'PortableTestLib.zip') --config-file $config 2>&1)
+          $installExit = $LASTEXITCODE
+          $installOutput | ForEach-Object { Write-Output $_ }
+          if ($installExit -ne 0) {
+            $detail = ($installOutput | Select-Object -Last 20) -join ' | '
+            Write-Host "::error::arduino-cli library install failed: $detail"
+            throw "arduino-cli library install failed with exit code $installExit."
+          }
           $installed = Join-Path $data 'Sketchbook/libraries/PortableTestLib/library.properties'
           if (-not (Test-Path -LiteralPath $installed -PathType Leaf)) { throw "Library was not installed in portable Sketchbook: $installed" }
           $builtinLibraries = & $cli config get directories.builtin.libraries --config-file $config
@@ -234,8 +242,14 @@ jobs:
           (Get-Content -LiteralPath $userProperties -Raw).Replace('PortableTestLib', 'PortableUserTestLib') | Set-Content -LiteralPath $userProperties -Encoding ascii
           $userZip = Join-Path $directory 'PortableUserTestLib.zip'
           [IO.Compression.ZipFile]::CreateFromDirectory($userZipRoot, $userZip)
-          & $cli lib install --zip-path $userZip --config-file $config
-          if ($LASTEXITCODE -ne 0) { throw "arduino-cli user library install failed with exit code $LASTEXITCODE." }
+          $userInstallOutput = @(& $cli lib install --zip-path $userZip --config-file $config 2>&1)
+          $userInstallExit = $LASTEXITCODE
+          $userInstallOutput | ForEach-Object { Write-Output $_ }
+          if ($userInstallExit -ne 0) {
+            $detail = ($userInstallOutput | Select-Object -Last 20) -join ' | '
+            Write-Host "::error::arduino-cli user library install failed: $detail"
+            throw "arduino-cli user library install failed with exit code $userInstallExit."
+          }
           $userInstalled = Join-Path $data 'Sketchbook/libraries/PortableUserTestLib/library.properties'
           if (-not (Test-Path -LiteralPath $userInstalled -PathType Leaf)) { throw "Library was not installed in portable Sketchbook: $userInstalled" }
           $text = Get-Content -Raw -LiteralPath $config
