@@ -135,6 +135,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           Add-Type -AssemblyName System.IO.Compression.FileSystem
+          try {
           $directory = Join-Path $env:RUNNER_TEMP 'arduino-cli-portable-test'
           $root = Join-Path $directory 'portable'
           $data = Join-Path $root 'data'
@@ -217,10 +218,13 @@ jobs:
           Copy-Item -LiteralPath $library -Destination $zipRoot -Recurse
           $zip = Join-Path $directory 'PortableTestLib.zip'
           [IO.Compression.ZipFile]::CreateFromDirectory($zipRoot, $zip)
-          & $cli lib install --zip-path (Join-Path $directory 'PortableTestLib.zip') --config-file $config --install-in-builtin-dir
+          & $cli lib install --zip-path (Join-Path $directory 'PortableTestLib.zip') --config-file $config
           if ($LASTEXITCODE -ne 0) { throw "arduino-cli library install failed with exit code $LASTEXITCODE." }
-          $installed = Join-Path $data 'Arduino15/libraries/PortableTestLib/library.properties'
-          if (-not (Test-Path -LiteralPath $installed -PathType Leaf)) { throw "Library was not installed in built-in portable directory: $installed" }
+          $installed = Join-Path $data 'Sketchbook/libraries/PortableTestLib/library.properties'
+          if (-not (Test-Path -LiteralPath $installed -PathType Leaf)) { throw "Library was not installed in portable Sketchbook: $installed" }
+          $builtinLibraries = & $cli config get directories.builtin.libraries --config-file $config
+          if ($LASTEXITCODE -ne 0) { throw 'arduino-cli config get directories.builtin.libraries failed.' }
+          if ($builtinLibraries.Trim() -ne (Join-Path $data 'Arduino15/libraries')) { throw "Unexpected built-in libraries path: $builtinLibraries" }
           # Install a second, named library into directories.user.
           $userZipRoot = Join-Path $directory 'user-zip-root'
           New-Item -ItemType Directory -Force -Path $userZipRoot | Out-Null
@@ -240,6 +244,10 @@ jobs:
           $inventory = Join-Path $data 'Arduino15/inventory.yaml'
           if (-not (Test-Path -LiteralPath $inventory)) { throw 'CLI did not create portable inventory.' }
           Write-Output 'Bundled CLI portable-path test: OK'
+          } catch {
+            Write-Host "::error::Bundled CLI test failed: $($_.Exception.Message)"
+            throw
+          }
 
       - name: Test online installer bootstrap patch
         shell: powershell
