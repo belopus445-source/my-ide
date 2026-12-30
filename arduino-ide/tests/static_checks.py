@@ -48,8 +48,9 @@ def main() -> None:
         "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA",
         "LOCALAPPDATA", "TEMP", "TMP", "ARDUINO_CONFIG_FILE",
         "ARDUINO_DIRECTORIES_DATA", "ARDUINO_DIRECTORIES_DOWNLOADS",
-        "ARDUINO_DIRECTORIES_USER", "ARDUINO_BUILD_CACHE_PATH",
-        "ARDUINO_LOGGING_FILE", "THEIA_CONFIG_DIR",
+        "ARDUINO_DIRECTORIES_USER", "ARDUINO_DIRECTORIES_BUILTIN_LIBRARIES",
+        "ARDUINO_BUILD_CACHE_PATH", "ARDUINO_LOGGING_FILE", "THEIA_CONFIG_DIR",
+        "ARDUINO_IDE_PORTABLE_ROOT", "ARDUINO_UPDATER_ENABLE_NOTIFICATION",
     ):
         assert f'L"{variable}"' in launcher, variable
     assert "--electronUserData" in launcher
@@ -57,6 +58,31 @@ def main() -> None:
     assert "CreateProcessW" in launcher
     assert "quote_argument" in launcher
     assert "arduino-cli.yaml" in launcher
+    assert "normalize_cli_config" in launcher
+    assert 'L"config", L"set"' in launcher
+    assert "ARDUINO_IDE_PORTABLE_CONFIG_READY" in launcher
+    assert 'sketchbook / L"libraries"' in launcher
+    assert 'arduino_data / L"libraries"' in launcher
+
+    bootstrap = read("portable-bootstrap.js")
+    assert "os.homedir = () => home" in bootstrap
+    assert "normalizeCliConfig" in bootstrap
+    assert "execFileSync" in bootstrap
+    assert "arduino-cli-path.txt" in bootstrap
+    assert "ARDUINO_DIRECTORIES_USER" in bootstrap
+    assert "ARDUINO_DIRECTORIES_BUILTIN_LIBRARIES" in bootstrap
+    assert "portable-paths.json" in bootstrap
+    packager = read("package_offline.py")
+    assert "inject_portable_bootstrap" in packager
+    assert '"src-gen"' in packager and '"lib"' in packager
+    assert "electron-main.js" in packager and "main.js" in packager
+    assert "arduino-cli-path.txt" in packager
+    installer = read("Install-ArduinoIDE.ps1")
+    assert "Inject-PortableBootstrap" in installer
+    assert "arduino-cli-path.txt" in installer
+    assert "portable-bootstrap.js" in installer
+    nsis = read("ArduinoIDEPortable.nsi")
+    assert 'File "portable-bootstrap.js"' in nsis
 
     manifest = read("app.manifest")
     assert "longPathAware" in manifest

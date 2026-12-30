@@ -89,6 +89,7 @@ Section "Arduino IDE 2.3.11" SEC_MAIN
     File "Download-ArduinoIDE.ps1"
     File "Uninstall-ArduinoIDE.ps1"
     File "ArduinoIDE-Portable-README.txt"
+    File "portable-bootstrap.js"
     File /oname=ArduinoIDE-LICENSE.txt "..\licenses\arduino-ide-LICENSE.txt"
     File "..\build\arduino-ide\Start-ArduinoIDE.exe"
 

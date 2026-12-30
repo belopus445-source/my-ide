@@ -80,6 +80,53 @@ function Remove-TreeQuietly([string]$Path) {
     }
 }
 
+function Get-InitialDirectiveEnd([string]$Text) {
+    $position = 0
+    if ($Text.Length -gt 0 -and $Text[0] -eq [char]0xFEFF) { $position = 1 }
+    if ($Text.StartsWith('#!')) {
+        $newline = $Text.IndexOf("`n")
+        $position = if ($newline -lt 0) { $Text.Length } else { $newline + 1 }
+    }
+    while ($true) {
+        while ($position -lt $Text.Length -and [char]::IsWhiteSpace($Text[$position])) { $position++ }
+        if ($position + 2 -le $Text.Length -and $Text.Substring($position, 2) -eq '//') {
+            $newline = $Text.IndexOf("`n", $position)
+            $position = if ($newline -lt 0) { $Text.Length } else { $newline + 1 }
+            continue
+        }
+        if ($position + 2 -le $Text.Length -and $Text.Substring($position, 2) -eq '/*') {
+            $end = $Text.IndexOf('*/', $position + 2)
+            if ($end -lt 0) { return $position }
+            $position = $end + 2
+            continue
+        }
+        break
+    }
+    $remaining = $Text.Substring($position)
+    foreach ($directive in @("'use strict';", '"use strict";', "'use strict'", '"use strict"')) {
+        if ($remaining.StartsWith($directive, [StringComparison]::Ordinal)) {
+            return $position + $directive.Length
+        }
+    }
+    return $position
+}
+
+function Inject-PortableBootstrap([IO.FileInfo]$Entry, [string]$BootstrapPath) {
+    $text = [IO.File]::ReadAllText($Entry.FullName)
+    if ($text.Contains('Arduino IDE portable bootstrap')) { return }
+    $entryDirectory = $Entry.DirectoryName.TrimEnd([char[]]@('\', '/')) + [IO.Path]::DirectorySeparatorChar
+    $relative = [Uri]::UnescapeDataString(
+        ([Uri]::new($entryDirectory)).MakeRelativeUri([Uri]::new($BootstrapPath)).ToString()
+    )
+    $relative = $relative.Replace('\', '/')
+    if (-not $relative.StartsWith('.')) { $relative = "./$relative" }
+    $jsonPath = $relative | ConvertTo-Json -Compress
+    $position = Get-InitialDirectiveEnd $text
+    $injection = "// Arduino IDE portable bootstrap`nrequire($jsonPath);`n"
+    $updated = $text.Substring(0, $position) + $injection + $text.Substring($position)
+    [IO.File]::WriteAllText($Entry.FullName, $updated, [Text.UTF8Encoding]::new($false))
+}
+
 $Root = Assert-SafeDirectory $InstallDir
 if (-not (Test-Path -LiteralPath $Root -PathType Container)) {
     New-Item -ItemType Directory -Path $Root -Force | Out-Null
@@ -177,6 +224,62 @@ try {
     $MovedNames.Add('Start-ArduinoIDE.exe')
     Copy-Item -LiteralPath $Launcher -Destination $launcherDestination
 
+    # The online installer has no Python dependency. Apply the same small
+    # bootstrap patch directly to the official JavaScript entry points.
+    $bootstrapSource = Join-Path $Support 'portable-bootstrap.js'
+    if (-not (Test-Path -LiteralPath $bootstrapSource -PathType Leaf)) {
+        throw "Portable bootstrap is missing from the installer support files: $bootstrapSource"
+    }
+    $bootstrapDestination = Join-Path $Root 'portable-bootstrap.js'
+    Copy-Item -LiteralPath $bootstrapSource -Destination $bootstrapDestination
+    $MovedNames.Add('portable-bootstrap.js')
+
+    $cliMatches = @(
+        Get-ChildItem -LiteralPath $Root -Recurse -File -Filter 'arduino-cli.exe' |
+            Where-Object { -not (Test-PathWithin $_.FullName (Join-Path $Root 'data')) }
+    )
+    if ($cliMatches.Count -ne 1) {
+        throw "В официальном ZIP должно быть ровно один arduino-cli.exe; найдено $($cliMatches.Count)."
+    }
+    $relativeCli = $cliMatches[0].FullName.Substring($Root.Length)
+    $relativeCli = $relativeCli.TrimStart([char[]]@('\', '/')).Replace('\', '/')
+    $dataDirectory = Join-Path $Root 'data'
+    New-Item -ItemType Directory -Path $dataDirectory -Force | Out-Null
+    $MovedNames.Add('data')
+    [IO.File]::WriteAllText(
+        (Join-Path $dataDirectory 'arduino-cli-path.txt'),
+        $relativeCli + "`r`n",
+        [Text.UTF8Encoding]::new($false)
+    )
+
+    $electronEntries = @(
+        Get-ChildItem -LiteralPath $Root -Recurse -File -Filter 'arduino-ide-electron-main.js'
+    )
+    if ($electronEntries.Count -ne 1) {
+        throw "Ожидался один official Electron entry point; найдено $($electronEntries.Count)."
+    }
+    $entries = @($electronEntries)
+    $entries += @(
+        Get-ChildItem -LiteralPath $Root -Recurse -File -Filter 'electron-main.js' |
+            Where-Object {
+                $_.Directory.Name -ieq 'backend' -and
+                ($_.Directory.Parent.Name -ieq 'src-gen' -or $_.Directory.Parent.Name -ieq 'lib')
+            }
+    )
+    $backendEntries = @(
+        Get-ChildItem -LiteralPath $Root -Recurse -File |
+            Where-Object {
+                $_.Name -ieq 'arduino-ide-backend-main.js' -or
+                ($_.Name -ieq 'main.js' -and $_.Directory.Name -ieq 'backend' -and
+                ($_.Directory.Parent.Name -ieq 'src-gen' -or $_.Directory.Parent.Name -ieq 'lib'))
+            }
+    )
+    if ($backendEntries.Count -eq 0) { throw 'Official Arduino IDE backend entry point was not found.' }
+    $entries += $backendEntries
+    foreach ($entry in $entries) {
+        Inject-PortableBootstrap $entry $bootstrapDestination
+    }
+
     foreach ($name in @('ArduinoIDE-Portable-README.txt', 'ArduinoIDE-LICENSE.txt', 'Uninstall-ArduinoIDE.ps1')) {
         $source = Join-Path $Support $name
         if (Test-Path -LiteralPath $source -PathType Leaf) {
@@ -192,6 +295,7 @@ try {
     # The manifest contains top-level payload names. It lets the uninstaller
     # remove program files without recursively deleting an arbitrary folder.
     $programNames += 'Start-ArduinoIDE.exe'
+    $programNames += 'portable-bootstrap.js'
     $programNames += 'ArduinoIDE-Portable-README.txt'
     $programNames += 'ArduinoIDE-LICENSE.txt'
     $programNames = @($programNames | Sort-Object -Unique)

@@ -13,7 +13,10 @@ ESP32 Studio и его установщик не изменяются и не з
    SHA-256 и распакует полную программу. Нужен интернет и примерно 1 GiB
    свободного места; фактический размер распакованной программы больше ZIP.
 4. Запустите Arduino IDE 2.x из меню Пуск или ярлыка. Запускайте именно
-   Start-ArduinoIDE.exe, а не Arduino IDE.exe напрямую.
+   Start-ArduinoIDE.exe: launcher передаёт early Chromium userData flags.
+   Установщик также копирует portable-bootstrap.js и патчит official JS
+   entry points, поэтому bootstrap доступен и при прямом запуске официального
+   executable, но launcher остаётся рекомендуемым вариантом.
 
 Portable layout
 ---------------
@@ -22,7 +25,10 @@ Portable layout
 
   data\home\.arduinoIDE\       конфигурация, используемая backend Arduino IDE
   data\app-data\               Electron userData (early Chromium and Theia)
-  data\Arduino15\              cores, packages, indices и staging
+  data\Arduino15\              cores, packages, indices, builtin libraries и staging
+  data\portable-paths.json     фактические portable-пути для проверки запуска
+  data\arduino-cli-path.txt    относительный путь к bundled arduino-cli.exe
+  data\logs\                   журнал Electron
   data\Sketchbook\             скетчи и пользовательские библиотеки
   data\build-cache\            кэш компиляции
   data\Temp\                   временные файлы
@@ -33,11 +39,17 @@ Portable layout
 Launcher задаёт HOME, USERPROFILE, APPDATA, LOCALAPPDATA, TEMP, TMP,
 THEIA_CONFIG_DIR и ARDUINO_* переменные перед запуском официального Arduino
 IDE.exe. Он передаёт оба параметра userData: Chromium --user-data-dir (ранний
-electronStore) и официальный Arduino --electronUserData. Конфигурация
-arduino-cli.yaml создаётся только при первом запуске и затем не перезаписывается.
+electronStore) и официальный Arduino --electronUserData. При каждом запуске
+launcher через официальный arduino-cli config set восстанавливает portable-значения
+directories.data, directories.downloads, directories.user,
+directories.builtin.libraries, build_cache.path и logging.file, поэтому старый
+конфиг с путями на C: не должен продолжать использоваться. Portable-bootstrap.js
+загружается до официального Electron/backend entry point и переопределяет
+os.homedir(), поскольку Arduino IDE 2.3.11 использует его для поиска .arduinoIDE.
 
 Важно: это launcher вокруг официального релиза, а не официальный portable-форк.
-Бинарные файлы Arduino IDE не модифицируются. Строгое отсутствие любых записей
+Бинарные executable-файлы Arduino IDE не модифицируются; изменяются только
+официальные JavaScript entry point для загрузки bootstrap. Строгое отсутствие любых записей
 вне выбранного каталога должно быть проверено на чистой Windows 10/11 x64:
 наблюдайте data, профиль пользователя, %APPDATA%, %LOCALAPPDATA%, Temp и журнал.
 В сборочной песочнице официальный Windows ZIP и Windows runtime недоступны, поэтому

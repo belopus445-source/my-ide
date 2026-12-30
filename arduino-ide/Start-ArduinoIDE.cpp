@@ -50,6 +50,14 @@ bool set_environment(const wchar_t* name, const std::wstring& value) {
     return SetEnvironmentVariableW(name, value.c_str()) != FALSE;
 }
 
+bool iequals(std::wstring_view left, std::wstring_view right) {
+    if (left.size() != right.size()) return false;
+    for (size_t i = 0; i < left.size(); ++i) {
+        if (towlower(left[i]) != towlower(right[i])) return false;
+    }
+    return true;
+}
+
 std::string yaml_quote(const fs::path& path) {
     const std::string value = utf8(path.wstring());
     std::string result("'");
@@ -71,6 +79,8 @@ bool write_cli_config(const fs::path& file, const fs::path& data,
            << "  data: " << yaml_quote(data) << "\n"
            << "  downloads: " << yaml_quote(downloads) << "\n"
            << "  user: " << yaml_quote(sketchbook) << "\n"
+           << "  builtin:\n"
+           << "    libraries: " << yaml_quote(data / L"libraries") << "\n"
            << "build_cache:\n"
            << "  path: " << yaml_quote(build_cache) << "\n"
            << "logging:\n"
@@ -79,7 +89,9 @@ bool write_cli_config(const fs::path& file, const fs::path& data,
            << "library:\n"
            << "  enable_unsafe_install: false\n"
            << "metrics:\n"
-           << "  enabled: false\n";
+           << "  enabled: false\n"
+           << "updater:\n"
+           << "  enable_notification: false\n";
     output.close();
     return static_cast<bool>(output);
 }
@@ -107,6 +119,106 @@ std::wstring quote_argument(std::wstring_view argument) {
     result.append(backslashes * 2, L'\\');
     result.push_back(L'\"');
     return result;
+}
+
+int run_process(const fs::path& executable,
+                const std::vector<std::wstring>& arguments,
+                const fs::path& working_directory) {
+    std::wstring command = quote_argument(executable.wstring());
+    for (const auto& argument : arguments) {
+        command += L" ";
+        command += quote_argument(argument);
+    }
+    std::vector<wchar_t> mutable_command(command.begin(), command.end());
+    mutable_command.push_back(L'\0');
+
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESHOWWINDOW;
+    startup.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION process{};
+    // SetEnvironmentVariableW above deliberately supplies the child environment.
+    if (!CreateProcessW(executable.c_str(), mutable_command.data(), nullptr, nullptr,
+                        FALSE, CREATE_UNICODE_ENVIRONMENT, nullptr,
+                        working_directory.c_str(), &startup, &process)) {
+        return -1;
+    }
+    CloseHandle(process.hThread);
+    if (WaitForSingleObject(process.hProcess, INFINITE) != WAIT_OBJECT_0) {
+        CloseHandle(process.hProcess);
+        return -1;
+    }
+    DWORD exit_code = 1;
+    const BOOL got_exit_code = GetExitCodeProcess(process.hProcess, &exit_code);
+    CloseHandle(process.hProcess);
+    return got_exit_code ? static_cast<int>(exit_code) : -1;
+}
+
+fs::path find_cli_in_tree(const fs::path& directory, bool skip_data = false) {
+    std::vector<fs::path> matches;
+    std::error_code ec;
+    if (!fs::is_directory(directory, ec) || ec) return {};
+    fs::recursive_directory_iterator iterator(
+        directory, fs::directory_options::skip_permission_denied, ec), end;
+    while (iterator != end) {
+        if (ec) {
+            ec.clear();
+            iterator.increment(ec);
+            continue;
+        }
+        const fs::directory_entry entry = *iterator;
+        std::error_code type_ec;
+        if (skip_data && entry.is_directory(type_ec) && !type_ec &&
+            iequals(entry.path().filename().wstring(), L"data")) {
+            iterator.disable_recursion_pending();
+            iterator.increment(ec);
+            continue;
+        }
+        if (entry.is_regular_file(type_ec) && !type_ec &&
+            iequals(entry.path().filename().wstring(), L"arduino-cli.exe")) {
+            matches.push_back(entry.path());
+        }
+        iterator.increment(ec);
+    }
+    return matches.size() == 1 ? matches.front() : fs::path{};
+}
+
+fs::path find_cli_executable(const fs::path& root) {
+    fs::path found = find_cli_in_tree(root / L"resources");
+    if (!found.empty()) return found;
+    const fs::path direct = root / L"arduino-cli.exe";
+    std::error_code ec;
+    if (fs::is_regular_file(direct, ec) && !ec) return direct;
+    // Do not search portable data: a user library must never replace the CLI.
+    return find_cli_in_tree(root, true);
+}
+
+bool normalize_cli_config(const fs::path& cli, const fs::path& config,
+                          const fs::path& data, const fs::path& downloads,
+                          const fs::path& sketchbook, const fs::path& build_cache,
+                          const fs::path& log_file, const fs::path& root) {
+    struct Setting {
+        const wchar_t* key;
+        std::wstring value;
+    };
+    const Setting settings[] = {
+        {L"directories.data", data.wstring()},
+        {L"directories.downloads", downloads.wstring()},
+        {L"directories.user", sketchbook.wstring()},
+        {L"directories.builtin.libraries", (data / L"libraries").wstring()},
+        {L"build_cache.path", build_cache.wstring()},
+        {L"logging.file", log_file.wstring()},
+        {L"library.enable_unsafe_install", L"false"},
+        {L"metrics.enabled", L"false"},
+        {L"updater.enable_notification", L"false"},
+    };
+    for (const auto& setting : settings) {
+        const std::vector<std::wstring> arguments = {
+            L"config", L"set", setting.key, setting.value,
+            L"--config-file", config.wstring()};
+        if (run_process(cli, arguments, root) != 0) return false;
+    }
+    return true;
 }
 
 int fail(const wchar_t* message) {
@@ -140,7 +252,9 @@ int run() {
 
     const fs::path directories[] = {
         data, home, config_directory, electron_data, arduino_data, downloads,
-        sketchbook, build_cache, temp, roaming, local, cli_log.parent_path()
+        arduino_data / L"packages", arduino_data / L"libraries",
+        sketchbook, sketchbook / L"libraries", sketchbook / L"hardware",
+        build_cache, temp, roaming, local, data / L"logs", cli_log.parent_path()
     };
     for (const auto& directory : directories) {
         if (!make_directories(directory)) {
@@ -167,6 +281,8 @@ int run() {
         {L"XDG_CACHE_HOME", local.wstring()},
         {L"XDG_DATA_HOME", roaming.wstring()},
         {L"THEIA_CONFIG_DIR", config_directory.wstring()},
+        {L"ARDUINO_IDE_PORTABLE_ROOT", root.wstring()},
+        {L"ARDUINO_IDE_PORTABLE_DIR", root.wstring()},
         {L"ARDUINO_CONFIG_FILE", cli_config.wstring()},
         {L"ARDUINO_DIRECTORIES_DATA", arduino_data.wstring()},
         {L"ARDUINO_DATA_DIR", arduino_data.wstring()},
@@ -174,9 +290,12 @@ int run() {
         {L"ARDUINO_DOWNLOADS_DIR", downloads.wstring()},
         {L"ARDUINO_DIRECTORIES_USER", sketchbook.wstring()},
         {L"ARDUINO_SKETCHBOOK_DIR", sketchbook.wstring()},
+        {L"ARDUINO_DIRECTORIES_BUILTIN_LIBRARIES", (arduino_data / L"libraries").wstring()},
         {L"ARDUINO_BUILD_CACHE_PATH", build_cache.wstring()},
         {L"ARDUINO_LOGGING_FILE", cli_log.wstring()},
         {L"ARDUINO_METRICS_ENABLED", L"false"},
+        {L"ARDUINO_UPDATER_ENABLE_NOTIFICATION", L"false"},
+        {L"ARDUINO_ENABLE_UNSAFE_LIBRARY_INSTALL", L"false"},
     };
     for (const auto& entry : environment) {
         if (!set_environment(entry.first, entry.second)) {
@@ -194,10 +313,28 @@ int run() {
     if (config_path_exists && !config_exists) {
         return fail(L"arduino-cli.yaml существует, но не является обычным файлом.");
     }
+    // The packaged portable-bootstrap.js runs before the official backend and
+    // uses the bundled CLI to repair managed paths in an existing YAML too.
+    // Create a minimal file here as a fallback for a direct official-exe launch.
     if (!config_exists &&
         !write_cli_config(cli_config, arduino_data, downloads, sketchbook,
                           build_cache, cli_log)) {
         return fail(L"Не удалось создать arduino-cli.yaml внутри папки установки.");
+    }
+
+    const fs::path cli_executable = find_cli_executable(root);
+    if (cli_executable.empty()) {
+        return fail(L"Не удалось найти официальный arduino-cli.exe внутри папки Arduino IDE.");
+    }
+    if (!normalize_cli_config(cli_executable, cli_config, arduino_data, downloads,
+                              sketchbook, build_cache, cli_log, root)) {
+        return fail(L"Не удалось зафиксировать portable-пути в arduino-cli.yaml.");
+    }
+    // Tell the packaged bootstrap that this launch already normalized the YAML.
+    // Direct launches of Arduino IDE.exe do not have this variable and are
+    // normalized by the bootstrap itself.
+    if (!set_environment(L"ARDUINO_IDE_PORTABLE_CONFIG_READY", root.wstring())) {
+        return fail(L"Не удалось передать состояние portable-конфигурации.");
     }
 
     int argc = 0;

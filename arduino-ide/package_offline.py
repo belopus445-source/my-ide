@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
+import os
 from pathlib import Path, PurePosixPath
 import shutil
 import tempfile
@@ -28,8 +30,14 @@ DATA_DIRECTORIES = (
     "data/home/.arduinoIDE",
     "data/app-data",
     "data/Arduino15",
+    "data/Arduino15/packages",
+    "data/Arduino15/staging",
+    "data/Arduino15/libraries",
     "data/Sketchbook",
+    "data/Sketchbook/libraries",
+    "data/Sketchbook/hardware",
     "data/build-cache",
+    "data/logs",
     "data/Temp",
     "data/AppData/Roaming",
     "data/AppData/Local",
@@ -104,6 +112,108 @@ def copy_payload(source: Path, destination: Path) -> None:
         shutil.move(str(item), str(target))
 
 
+def _one_file(root: Path, predicate, description: str) -> Path:
+    matches = [path for path in root.rglob("*") if path.is_file() and predicate(path)]
+    if len(matches) != 1:
+        raise ValueError(f"Expected exactly one {description}, found {len(matches)}")
+    return matches[0]
+
+
+def _require_path(entry: Path, bootstrap: Path) -> str:
+    relative = os.path.relpath(bootstrap, entry.parent).replace(os.sep, "/")
+    if not relative.startswith("."):
+        relative = "./" + relative
+    return relative
+
+
+def _initial_directive_end(text: str) -> int:
+    """Return the end of a leading use-strict directive, if present.
+
+    Webpack bundles can contain many nested use-strict directives. Only inspect
+    the leading comments/whitespace so an injection can never land in a module
+    function or otherwise change which code runs first.
+    """
+    position = 1 if text.startswith("\ufeff") else 0
+    if text.startswith("#!", position):
+        newline = text.find("\n", position)
+        position = len(text) if newline < 0 else newline + 1
+    while True:
+        while position < len(text) and text[position].isspace():
+            position += 1
+        if text.startswith("//", position):
+            newline = text.find("\n", position)
+            position = len(text) if newline < 0 else newline + 1
+            continue
+        if text.startswith("/*", position):
+            end = text.find("*/", position + 2)
+            if end < 0:
+                return position
+            position = end + 2
+            continue
+        break
+    for directive in ("'use strict';", '"use strict";', "'use strict'", '"use strict"'):
+        if text.startswith(directive, position):
+            return position + len(directive)
+    return position
+
+
+def _inject_bootstrap(entry: Path, bootstrap: Path) -> None:
+    """Load the bootstrap before any official Arduino module is imported."""
+    text = entry.read_text(encoding="utf-8")
+    marker = "Arduino IDE portable bootstrap"
+    if marker in text:
+        return
+    statement = f"require({json.dumps(_require_path(entry, bootstrap))});"
+    injection = f"// {marker}\n{statement}\n"
+    position = _initial_directive_end(text)
+    entry.write_text(text[:position] + injection + text[position:], encoding="utf-8")
+
+
+def inject_portable_bootstrap(package: Path, bootstrap_source: Path) -> None:
+    """Patch only the small official entry points, not the IDE binaries.
+
+    Arduino IDE 2.3.11 ships generated sources under src-gen and the actual
+    webpack runtime bundles under lib/backend. The source-only
+    arduino-ide-backend-main.js is not necessarily present in the ZIP, so
+    handle all of these entry forms and fail closed if no backend exists.
+    """
+    if not bootstrap_source.is_file():
+        raise ValueError(f"Portable bootstrap is missing: {bootstrap_source}")
+    electron_entry = _one_file(
+        package,
+        lambda path: path.name.casefold() == "arduino-ide-electron-main.js",
+        "official Electron entry point",
+    )
+    electron_entries = [electron_entry]
+    electron_entries.extend(
+        path for path in package.rglob("*")
+        if path.is_file()
+        and path.name.casefold() == "electron-main.js"
+        and path.parent.name.casefold() == "backend"
+        and path.parent.parent.name.casefold() in {"lib", "src-gen"}
+    )
+    backend_entries = [
+        path for path in package.rglob("*")
+        if path.is_file() and (
+            path.name.casefold() == "arduino-ide-backend-main.js"
+            or (
+                path.name.casefold() == "main.js"
+                and path.parent.name.casefold() == "backend"
+                and path.parent.parent.name.casefold() in {"lib", "src-gen"}
+            )
+        )
+    ]
+    if not backend_entries:
+        raise ValueError("Official Arduino IDE backend entry point was not found")
+
+    bootstrap = electron_entry.parent / "portable-bootstrap.js"
+    if bootstrap.exists():
+        raise ValueError(f"Official archive already contains {bootstrap.name}")
+    shutil.copy2(bootstrap_source, bootstrap)
+    for entry in electron_entries + backend_entries:
+        _inject_bootstrap(entry, bootstrap)
+
+
 def add_directory_entries(archive: zipfile.ZipFile, root: Path) -> None:
     for relative in DATA_DIRECTORIES:
         directory = root.joinpath(*relative.split("/"))
@@ -119,7 +229,10 @@ def build_archive(
     output: Path,
     expected_sha256: str,
     expected_size: int,
+    bootstrap: Path | None = None,
 ) -> None:
+    if bootstrap is None:
+        bootstrap = Path(__file__).with_name("portable-bootstrap.js")
     if not official_zip.is_file() or not launcher.is_file():
         raise ValueError("Official ZIP and launcher must both be files")
     if official_zip.stat().st_size != expected_size:
@@ -137,6 +250,19 @@ def build_archive(
         source = payload_root(staging)
         package = temp / PACKAGE_FOLDER
         copy_payload(source, package)
+        cli_matches = [
+            path for path in package.rglob("*")
+            if path.is_file() and path.name.casefold() == "arduino-cli.exe"
+        ]
+        if len(cli_matches) != 1:
+            raise ValueError(
+                f"Expected one official arduino-cli.exe in package, found {len(cli_matches)}"
+            )
+        (package / "data").mkdir(parents=True, exist_ok=True)
+        (package / "data" / "arduino-cli-path.txt").write_text(
+            cli_matches[0].relative_to(package).as_posix() + "\n", encoding="utf-8"
+        )
+        inject_portable_bootstrap(package, bootstrap)
         shutil.copy2(launcher, package / "Start-ArduinoIDE.exe")
         shutil.copy2(readme, package / "ArduinoIDE-Portable-README.txt")
         shutil.copy2(license_file, package / "ArduinoIDE-LICENSE.txt")
@@ -165,7 +291,13 @@ def build_archive(
             f"{PACKAGE_FOLDER}/Start-ArduinoIDE.exe",
             f"{PACKAGE_FOLDER}/ArduinoIDE-Portable-README.txt",
             f"{PACKAGE_FOLDER}/ArduinoIDE-LICENSE.txt",
+            f"{PACKAGE_FOLDER}/data/arduino-cli-path.txt",
         }
+        bootstrap_entries = [
+            name for name in names if name.endswith("/portable-bootstrap.js")
+        ]
+        if len(bootstrap_entries) != 1:
+            raise ValueError(f"Offline archive must contain one portable bootstrap: {bootstrap_entries}")
         missing = required - names
         if missing:
             raise ValueError(f"Offline archive is missing: {sorted(missing)}")
@@ -188,13 +320,15 @@ def main() -> None:
     parser.add_argument("--launcher", required=True, type=Path)
     parser.add_argument("--readme", required=True, type=Path)
     parser.add_argument("--license", required=True, type=Path)
+    parser.add_argument("--bootstrap", type=Path,
+                        default=Path(__file__).with_name("portable-bootstrap.js"))
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--expected-sha256", default=OFFICIAL_SHA256)
     parser.add_argument("--expected-size", type=int, default=OFFICIAL_SIZE)
     args = parser.parse_args()
     build_archive(
         args.archive, args.launcher, args.readme, args.license, args.output,
-        args.expected_sha256, args.expected_size,
+        args.expected_sha256, args.expected_size, args.bootstrap,
     )
 
 

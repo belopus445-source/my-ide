@@ -16,7 +16,9 @@ This directory adds an **online Windows x64 installer for official Arduino IDE
 - `Start-ArduinoIDE.exe` is the recommended shortcut target. It sets the
   home, Electron, CLI, cache and temporary paths below the selected directory's
   `data` folder and passes both `--user-data-dir` (early Chromium/Theia state)
-  and `--electronUserData` to the official executable.
+  and `--electronUserData` to the official executable. The installer also
+  copies `portable-bootstrap.js`, records the bundled CLI path and injects the
+  bootstrap into the official Electron/backend JavaScript entry points.
 
 See `ArduinoIDE-Portable-README.txt` for the complete layout and the Windows
 verification checklist. This is a launcher around the official release, not a
@@ -28,14 +30,27 @@ in this Linux sandbox, so strict containment is not claimed as verified yet.
 `.github/workflows/arduino-ide-offline.yml` builds a self-contained Windows x64
 ZIP on a GitHub runner. It downloads the official release ZIP from the `с`
 release in this repository, verifies its size and SHA-256, builds the launcher,
-runs the packager tests, and uploads both an Actions artifact and a release
-asset named `ArduinoIDE-Portable-2.3.11-Windows-x64.zip`.
+runs the packager and Node bootstrap tests, exercises the bundled Arduino CLI
+on Windows (including local library installs into both portable library
+folders), smoke-tests the packaged launcher, and only then uploads both an
+Actions artifact and a release asset named
+`ArduinoIDE-Portable-2.3.11-Windows-x64.zip`.
 
 The workflow can also be started manually with **Actions → Arduino IDE offline
 portable → Run workflow**. The resulting archive contains the Arduino IDE
 program and `Start-ArduinoIDE.exe`, but **not ESP32 cores, toolchains or
 libraries**. Installing those packages may still require internet access; see
 `ArduinoIDE-Portable-OFFLINE-README.txt` for the offline layout and limitation.
+
+The launcher normalizes the managed paths in `data/home/.arduinoIDE/arduino-cli.yaml`
+on every start with the bundled official `arduino-cli config set`. This is
+intentional: an existing YAML file from a non-portable launch can otherwise keep
+pointing Library Manager at `Documents\Arduino\libraries` on C:. Always launch
+`Start-ArduinoIDE.exe`, not the official `Arduino IDE.exe` directly. User
+libraries belong in `data\Sketchbook\libraries`. The packaged
+`portable-bootstrap.js` is loaded before the official Electron and backend
+entry points so `os.homedir()` and the CLI daemon use the same portable paths.
+`data\portable-paths.json` records the resolved paths for runtime diagnostics.
 
 ## Build on Windows
 

@@ -24,6 +24,26 @@ class OfflinePackagerTests(unittest.TestCase):
             archive.writestr("wrapper/Arduino IDE.exe", b"official executable fixture")
             archive.writestr("wrapper/resources/arduino-cli.exe", b"cli fixture")
             archive.writestr("wrapper/resources/icon.png", b"icon fixture")
+            archive.writestr(
+                "wrapper/arduino-ide-electron-main.js",
+                b"'use strict';\nconst os = require('os');\n",
+            )
+            archive.writestr(
+                "wrapper/src-gen/backend/main.js",
+                b"'use strict';\n// official backend bundle fixture\n",
+            )
+            archive.writestr(
+                "wrapper/src-gen/backend/electron-main.js",
+                b"'use strict';\n// official generated Electron bundle fixture\n",
+            )
+            archive.writestr(
+                "wrapper/lib/backend/main.js",
+                b"'use strict';\n// official webpack backend bundle fixture\n",
+            )
+            archive.writestr(
+                "wrapper/lib/backend/electron-main.js",
+                b"'use strict';\n// official webpack Electron bundle fixture\n",
+            )
         self.launcher = self.root / "Start-ArduinoIDE.exe"
         self.launcher.write_bytes(b"launcher fixture")
         self.readme = HERE / "ArduinoIDE-Portable-OFFLINE-README.txt"
@@ -59,7 +79,27 @@ class OfflinePackagerTests(unittest.TestCase):
             self.assertIn("Arduino IDE Portable/Arduino IDE.exe", names)
             self.assertIn("Arduino IDE Portable/Start-ArduinoIDE.exe", names)
             self.assertIn("Arduino IDE Portable/data/home/.arduinoIDE/", names)
+            self.assertIn("Arduino IDE Portable/data/Sketchbook/libraries/", names)
+            self.assertIn("Arduino IDE Portable/data/Sketchbook/hardware/", names)
             self.assertIn("Arduino IDE Portable/ArduinoIDE-LICENSE.txt", names)
+            # The fixture places the Electron entry at the package root, so the
+            # bootstrap is copied beside it rather than under resources/.
+            bootstrap_name = "Arduino IDE Portable/portable-bootstrap.js"
+            self.assertIn(bootstrap_name, names)
+            self.assertEqual(
+                archive.read("Arduino IDE Portable/data/arduino-cli-path.txt"),
+                b"resources/arduino-cli.exe\n",
+            )
+            electron = archive.read("Arduino IDE Portable/arduino-ide-electron-main.js").decode()
+            backend = archive.read("Arduino IDE Portable/src-gen/backend/main.js").decode()
+            generated_electron = archive.read("Arduino IDE Portable/src-gen/backend/electron-main.js").decode()
+            lib_backend = archive.read("Arduino IDE Portable/lib/backend/main.js").decode()
+            lib_electron = archive.read("Arduino IDE Portable/lib/backend/electron-main.js").decode()
+            self.assertIn("require(\"./portable-bootstrap.js\")", electron)
+            self.assertIn("require(\"../../portable-bootstrap.js\")", backend)
+            self.assertIn("require(\"../../portable-bootstrap.js\")", generated_electron)
+            self.assertIn("require(\"../../portable-bootstrap.js\")", lib_backend)
+            self.assertIn("require(\"../../portable-bootstrap.js\")", lib_electron)
             self.assertFalse(any(name.endswith("Download-ArduinoIDE.ps1") for name in names))
             self.assertIsNone(archive.testzip())
 
@@ -75,6 +115,31 @@ class OfflinePackagerTests(unittest.TestCase):
         result = self.run_packager(archive=unsafe)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.root / "escape.txt").exists())
+
+    def test_rejects_missing_or_ambiguous_bundled_cli(self) -> None:
+        cases = (
+            ("missing", ()),
+            ("duplicate", ("resources/arduino-cli.exe", "second/arduino-cli.exe")),
+        )
+        for label, cli_paths in cases:
+            with self.subTest(case=label):
+                invalid = self.root / f"{label}-cli.zip"
+                with zipfile.ZipFile(invalid, "w") as archive:
+                    archive.writestr("wrapper/Arduino IDE.exe", b"official executable fixture")
+                    for cli_path in cli_paths:
+                        archive.writestr(f"wrapper/{cli_path}", b"cli fixture")
+                    archive.writestr("wrapper/resources/icon.png", b"icon fixture")
+                    archive.writestr(
+                        "wrapper/arduino-ide-electron-main.js",
+                        b"'use strict';\n",
+                    )
+                    archive.writestr(
+                        "wrapper/src-gen/backend/main.js",
+                        b"'use strict';\n",
+                    )
+                result = self.run_packager(archive=invalid)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("arduino-cli.exe", result.stdout + result.stderr)
 
 
 if __name__ == "__main__":
