@@ -65,6 +65,23 @@ jobs:
             throw 'Zig executable was not found after extraction.'
           }
 
+      - name: Download pinned Zig standard library
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP 'zig-lib-0.17.0.tgz'
+          $url = 'https://registry.npmjs.org/@zigc/lib/-/lib-0.17.0.tgz'
+          $expected = '58bdd87c98225124a4d2105b05f09d8678cab93cd8254163a52d646e9c9b2f5c'
+          Invoke-WebRequest -Uri $url -OutFile $archive -UseBasicParsing
+          $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "Zig library archive SHA-256 mismatch: $actual" }
+          $destination = Join-Path $env:RUNNER_TEMP 'zig-package'
+          tar -xzf $archive -C $destination
+          if ($LASTEXITCODE -ne 0) { throw "Zig library extraction failed with exit code $LASTEXITCODE." }
+          if (-not (Test-Path -LiteralPath (Join-Path $destination 'package/std/Build.zig'))) {
+            throw 'Zig standard library was not found after extraction.'
+          }
+
       - name: Test offline packager
         shell: powershell
         run: |
@@ -75,6 +92,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
+          $env:ZIG_LIB_DIR = Join-Path $env:RUNNER_TEMP 'zig-package/package'
           $zig = Join-Path $env:RUNNER_TEMP 'zig-package/package/bin/zig.exe'
           $build = Join-Path $env:GITHUB_WORKSPACE 'build/arduino-ide'
           New-Item -ItemType Directory -Path $build -Force | Out-Null
