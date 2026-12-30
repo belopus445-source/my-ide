@@ -15,6 +15,8 @@ def main() -> None:
     assert "RequestExecutionLevel user" in nsis
     assert "!insertmacro MUI_PAGE_DIRECTORY" in nsis
     assert "ValidateInstallDirectory" in nsis
+    assert 'CreateDirectory "$INSTDIR"' in nsis
+    assert nsis.index('CreateDirectory "$INSTDIR"') < nsis.index("NSISdl::download")
     assert "arduino-ide_2.3.11_Windows_64bit.zip" in nsis
     assert "https://github.com/arduino/arduino-ide/releases/download/2.3.11/" in nsis
     assert "NSISdl::download" in nsis

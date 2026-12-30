@@ -71,8 +71,18 @@ Section "Arduino IDE 2.3.11" SEC_MAIN
     Call ValidateInstallDirectory
     SetShellVarContext current
 
+    ; The directory page does not create a new directory. NSISdl needs the
+    ; parent directory to exist before it can open the temporary ZIP path.
+    CreateDirectory "$INSTDIR"
+    IfErrors create_install_directory_failed
+    Goto install_directory_ready
+  create_install_directory_failed:
+    MessageBox MB_OK|MB_ICONSTOP "Не удалось создать выбранный каталог установки. Проверьте права пользователя и путь."
+    Quit
+  install_directory_ready:
+
     ; Keep installer-only files in NSIS's temporary directory. The selected
-    ; installation folder remains empty until the verified archive is ready.
+    ; installation folder contains only the temporary download at this stage.
     InitPluginsDir
     SetOutPath "$PLUGINSDIR"
     File "Install-ArduinoIDE.ps1"
