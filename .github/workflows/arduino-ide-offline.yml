@@ -93,6 +93,10 @@ jobs:
         run: |
           python -m unittest arduino-ide/tests/test_package_offline.py -v
           if ($LASTEXITCODE -ne 0) { throw "Offline packager tests failed with exit code $LASTEXITCODE." }
+
+      - name: Test Arduino IDE static checks
+        shell: powershell
+        run: |
           python arduino-ide/tests/static_checks.py
           if ($LASTEXITCODE -ne 0) { throw "Arduino IDE static checks failed with exit code $LASTEXITCODE." }
 
