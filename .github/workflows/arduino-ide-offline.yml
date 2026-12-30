@@ -139,8 +139,8 @@ jobs:
           $directory = Join-Path $env:RUNNER_TEMP 'arduino-cli-portable-test'
           $root = Join-Path $directory 'portable'
           $data = Join-Path $root 'data'
-          $home = Join-Path $data 'home'
-          $configDirectory = Join-Path $home '.arduinoIDE'
+          $portableHome = Join-Path $data 'home'
+          $configDirectory = Join-Path $portableHome '.arduinoIDE'
           $config = Join-Path $configDirectory 'arduino-cli.yaml'
           New-Item -ItemType Directory -Force -Path $configDirectory, (Join-Path $data 'Sketchbook'), (Join-Path $data 'Arduino15') | Out-Null
           $source = Join-Path $env:RUNNER_TEMP 'arduino-ide-offline/arduino-ide_2.3.11_Windows_64bit.zip'
@@ -163,8 +163,8 @@ jobs:
               - https://example.invalid/package_index.json
           "@ | Set-Content -LiteralPath $config -Encoding ascii
           $environment = @{
-            HOME = $home
-            USERPROFILE = $home
+            HOME = $portableHome
+            USERPROFILE = $portableHome
             APPDATA = Join-Path $data 'AppData/Roaming'
             LOCALAPPDATA = Join-Path $data 'AppData/Local'
             TEMP = Join-Path $data 'Temp'
