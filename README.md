@@ -1,8 +1,9 @@
 # ESP32 Studio
 
 ESP32 Studio — русскоязычная графическая оболочка над **Arduino CLI 1.4.1** для
-ESP32. Arduino IDE не требуется. Приложение и установщик рассчитаны на обычного
-пользователя Windows 10/11 x64; другие платы и ядра (AVR, SAM, STM32, RP2040 и
+ESP32. Arduino IDE не требуется для ESP32 Studio. Приложение и установщик
+рассчитаны на обычного пользователя Windows 10/11 x64; другие платы и ядра
+(AVR, SAM, STM32, RP2040 и
 т.п.) не устанавливаются.
 
 ## Архитектура
@@ -64,6 +65,25 @@ Curated список:
    `WiFi` и `Preferences` поставляются core. `ESPAsyncWebServer` не добавляется
    молча из-за совместимости с AsyncTCP/core.
 5. Создайте Blink для выбранной платы и нажмите **Скомпилировать**.
+
+## Отдельный Arduino IDE 2.x
+
+В каталоге `arduino-ide/` добавлен независимый Windows x64 установщик официального
+**Arduino IDE 2.3.11**: `ArduinoIDE-Portable-Setup.exe`. Он не заменяет и не
+изменяет ESP32 Studio или `ESP32Studio-Setup.exe`.
+
+Установщик является лёгким online bootstrap: пользователь выбирает новый пустой
+каталог, затем программа скачивает официальный ZIP с GitHub, проверяет SHA-256
+и распаковывает его. Для запуска используйте `Start-ArduinoIDE.exe` из ярлыка:
+launcher перенаправляет home, Electron, Arduino CLI, кэш и временные файлы в
+`data` внутри выбранного каталога и передаёт `--user-data-dir` и официальный
+`--electronUserData`.
+Подробный layout и команды сборки находятся в `arduino-ide/README.md`.
+
+Это launcher вокруг официального релиза, не сторонний portable-форк. Строгое
+отсутствие записей вне выбранного каталога ещё нужно проверить на чистой
+Windows 10/11 x64; официальный Windows ZIP и Windows runtime недоступны в этой
+песочнице. ESP32 Studio по-прежнему не требует Arduino IDE.
 
 AsyncTCP имеет registry name `AsyncTCP`, а в `library.properties` ZIP указано
 `Async TCP`. Сравнение имён игнорирует регистр и разделители, поэтому повторная
@@ -164,7 +184,9 @@ PowerShell и реальный core archive недоступен из-за netwo
   temporary index и не выдал повторных warnings после возврата ordinary index;
 - isolated core-install fixture проверил selected tool dependencies и
   expansion `compiler.path` через `board details`; это не реальная сборка ESP32;
-- current online `ESP32Studio-Setup.exe` успешно собран NSIS в песочнице.
+- current online `ESP32Studio-Setup.exe` успешно собран NSIS в песочнице;
+- `Arduino IDE installer static checks: OK`; Windows x64 launcher и отдельный
+  `ArduinoIDE-Portable-Setup.exe` успешно собраны NSIS в песочнице.
 
 Не проверено здесь:
 
@@ -173,7 +195,9 @@ PowerShell и реальный core archive недоступен из-за netwo
   redirect/TLS и `fetch_page` HTTP 500 в песочнице);
 - реальная компиляция Blink с ESP32 toolchain;
 - upload и serial monitor на физической ESP32/COM port;
-- выполнение `build.ps1` (online и offline) и deinstaller на Windows.
+- выполнение `build.ps1` (online и offline) и deinstaller на Windows;
+- скачивание, установка и запуск официального Arduino IDE 2.3.11 на чистой
+  Windows, а также строгий containment всех его данных в выбранном каталоге.
 
 Эти сценарии нужно проверить на Windows с ESP32 и internet. Fixture и локальные
 архивы не считаются production installation или успешным Blink build.

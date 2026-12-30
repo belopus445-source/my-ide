@@ -1,0 +1,31 @@
+#include <windows.h>
+
+1 RT_MANIFEST "arduino-ide/app.manifest"
+
+1 VERSIONINFO
+ FILEVERSION 2,3,11,0
+ PRODUCTVERSION 2,3,11,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "Arduino IDE portable launcher\0"
+            VALUE "FileDescription", "Arduino IDE 2.x Portable Launcher\0"
+            VALUE "FileVersion", "2.3.11.0\0"
+            VALUE "InternalName", "Start-ArduinoIDE.exe\0"
+            VALUE "OriginalFilename", "Start-ArduinoIDE.exe\0"
+            VALUE "ProductName", "Arduino IDE 2.x Portable\0"
+            VALUE "ProductVersion", "2.3.11.0\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

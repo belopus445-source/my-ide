@@ -1,6 +1,7 @@
 # Generated applications and installers
 build/
 ESP32Studio-Setup.exe
+ArduinoIDE-Portable-Setup.exe
 *.obj
 *.o
 *.res

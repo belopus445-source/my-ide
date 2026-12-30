@@ -1,0 +1,74 @@
+# Separate Arduino IDE 2.x installer
+
+This directory adds an **online Windows x64 installer for official Arduino IDE
+2.3.11**. It is independent of ESP32 Studio: do not replace or rebuild
+`ESP32Studio-Setup.exe` when working on this installer.
+
+## What gets installed
+
+- The official `arduino-ide_2.3.11_Windows_64bit.zip` payload is downloaded from
+  the Arduino GitHub release on the target PC.
+- The installer requires SHA-256
+  `c52f6bb6ae8ca511875d28b76d552c835a2f8c4dc0ef823614e0a107021a0544`
+  before extraction. The payload is not embedded in the small NSIS bootstrap.
+- The user selects a new, empty installation directory. The default is
+  `%LOCALAPPDATA%\Programs\Arduino IDE Portable`.
+- `Start-ArduinoIDE.exe` is the recommended shortcut target. It sets the
+  home, Electron, CLI, cache and temporary paths below the selected directory's
+  `data` folder and passes both `--user-data-dir` (early Chromium/Theia state)
+  and `--electronUserData` to the official executable.
+
+See `ArduinoIDE-Portable-README.txt` for the complete layout and the Windows
+verification checklist. This is a launcher around the official release, not a
+third-party portable fork. The official Windows runtime has not been executed
+in this Linux sandbox, so strict containment is not claimed as verified yet.
+
+## Build on Windows
+
+Requirements: Windows 10/11 x64, PowerShell 5.1+, Zig and NSIS. The script uses
+the repository's cached tools when present, or commands on `PATH`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\arduino-ide\build-installer.ps1 `
+  -ZigPath .\tools\pylibs\ziglang\zig.exe `
+  -MakensisPath .\tools\nsis\package\Bin\makensis.exe
+```
+
+The outputs are:
+
+- `build\arduino-ide\Start-ArduinoIDE.exe`
+- `ArduinoIDE-Portable-Setup.exe`
+
+The build script does not download Arduino IDE and does not invoke the ESP32
+Studio build. The resulting installer downloads the official 208,049,500-byte
+ZIP when run; allow approximately 1 GiB free space for download and extraction.
+
+For a Linux cross-build, the equivalent commands are:
+
+```sh
+mkdir -p build/arduino-ide
+tools/pylibs/ziglang/zig rc /:target X64 /fo build/arduino-ide/resources.o \
+  arduino-ide/resources.rc
+tools/pylibs/ziglang/zig c++ -std=c++17 -target x86_64-windows-gnu -O2 -s \
+  arduino-ide/Start-ArduinoIDE.cpp build/arduino-ide/resources.o \
+  -o build/arduino-ide/Start-ArduinoIDE.exe -lshell32 -luser32
+NSISDIR="$PWD/tools/nsis/package" \
+  tools/nsis/package/linux-x64/makensis arduino-ide/ArduinoIDEPortable.nsi
+```
+
+## Checks still required on a clean Windows PC
+
+1. Run the installer and confirm the selected directory is used, including a
+   path containing spaces and non-ASCII characters.
+2. Launch through the Start Menu shortcut, not by running `Arduino IDE.exe`
+   directly. Install a core and compile a sketch; inspect `data\Arduino15`,
+   `data\Sketchbook`, `data\build-cache`, Electron and log locations.
+3. Compare `%USERPROFILE%`, `%APPDATA%`, `%LOCALAPPDATA%` and temp directories
+   before and after the first launch. Investigate any new files outside the
+   selected folder before calling the layout strictly portable.
+4. Test uninstall both with data preserved and with data deleted, including a
+   running-background-process case.
+
+The official ZIP could not be downloaded in the sandbox because the release
+asset redirect host is blocked. NSIS compilation and Windows x64 launcher
+compilation are local build checks, not a Windows runtime test.
