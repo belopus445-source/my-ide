@@ -7,6 +7,7 @@ captured with Python, avoiding Windows PowerShell 5.1 native-stderr semantics.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -134,6 +135,11 @@ def main() -> None:
         work,
     ):
         directory.mkdir(parents=True, exist_ok=True)
+    # SHGetKnownFolderPath checks these exact known-folder paths. Merely
+    # redirecting USERPROFILE to a nonexistent directory makes the CLI emit
+    # warnings even when explicit directories.* settings are correct.
+    for relative in ("AppData/Local", "AppData/Roaming", "AppData/LocalLow", "Documents"):
+        (work / "outside-profile" / relative).mkdir(parents=True, exist_ok=True)
 
     # Start with stale external managed paths and unrelated settings that must
     # survive the CLI's config-set operations.
@@ -217,11 +223,21 @@ def main() -> None:
     if "Downloading missing tool" in first_output or "Updating index:" in first_output:
         raise RuntimeError("Offline library install attempted an index or builtin-tool download")
 
-    builtin_libraries = run_cli(
+    builtin_output = run_cli(
         cli, config, ["config", "get", "directories.builtin.libraries"], env, work
-    ).strip().strip("'\"")
-    if builtin_libraries != str(arduino_data / "libraries"):
-        raise RuntimeError(f"Unexpected built-in libraries path: {builtin_libraries}")
+    ).strip()
+    expected_builtin_libraries = str(arduino_data / "libraries")
+    # Some Windows CLI versions print known-folder warnings without a newline;
+    # the requested value is still the final output token. Accept the YAML and
+    # JSON quoting forms, but do not hide an initialization error (run_cli
+    # already rejects those).
+    value_forms = {
+        expected_builtin_libraries,
+        "'" + expected_builtin_libraries.replace("'", "''") + "'",
+        json.dumps(expected_builtin_libraries),
+    }
+    if not any(builtin_output.endswith(value) for value in value_forms):
+        raise RuntimeError(f"Unexpected built-in libraries path: {builtin_output}")
 
     second_zip = work / "PortableUserTestLib.zip"
     make_library_zip(second_zip, "PortableUserTestLib")

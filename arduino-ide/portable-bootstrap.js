@@ -128,7 +128,12 @@ if (portableRoot) {
   for (const directory of [
     data, home, configDirectory, electronData, arduinoData, downloads,
     builtinLibraries, path.join(arduinoData, 'packages'), sketchbook,
-    libraries, hardware, buildCache, temp, roaming, local, logs,
+    libraries, hardware,
+    // Arduino CLI calls SHGetKnownFolderPath while computing defaults. These
+    // folders must exist even when explicit directories.* values override them.
+    path.join(home, 'AppData', 'Local'), path.join(home, 'AppData', 'Roaming'),
+    path.join(home, 'AppData', 'LocalLow'), path.join(home, 'Documents'),
+    buildCache, temp, roaming, local, logs,
   ]) {
     fs.mkdirSync(directory, { recursive: true });
   }

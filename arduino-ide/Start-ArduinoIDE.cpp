@@ -254,6 +254,10 @@ int run() {
         data, home, config_directory, electron_data, arduino_data, downloads,
         arduino_data / L"packages", arduino_data / L"libraries",
         sketchbook, sketchbook / L"libraries", sketchbook / L"hardware",
+        // SHGetKnownFolderPath verifies these folders when Arduino CLI computes
+        // its defaults, even though explicit directories.* values override them.
+        home / L"AppData" / L"Local", home / L"AppData" / L"Roaming",
+        home / L"AppData" / L"LocalLow", home / L"Documents",
         build_cache, temp, roaming, local, data / L"logs", cli_log.parent_path()
     };
     for (const auto& directory : directories) {
